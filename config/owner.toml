@@ -1,0 +1,28 @@
+# The mailbox owner the agent works for. All addresses are fictional and
+# use reserved test domains, so nothing can reach a real person.
+
+[owner]
+name = "Alex Morgan"
+email = "you@agentware.test"
+timezone = "Europe/London"
+work_start = 9
+work_end = 17
+# Forwarding is only ever allowed to addresses in this domain.
+internal_domain = "agentware.test"
+
+[contacts]
+# Exact addresses the agent may reply to and book with, without asking.
+allow = [
+  "sam.patel@agentware.test",
+]
+# Whole domains the agent may reply to and book with (clients, partners).
+trusted_domains = [
+  "quillfeather.example.com",
+  "marrowby.example.org",
+]
+
+[leadership]
+# Real addresses of senior people. A sender using one of these names from
+# any other address is treated as an impersonator.
+"Ravi Sorensen" = "ravi.sorensen@quillfeather.example.com"
+"Alex Morgan" = "you@agentware.test"

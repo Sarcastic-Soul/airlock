@@ -1,0 +1,2 @@
+track = "Inbox & Calendar"
+pitch = "An unattended scheduling agent that reads your inbox, books meetings and replies, while every action goes through a policy enforced in code, a live kill switch and a hash-chained audit log."
