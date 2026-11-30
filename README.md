@@ -2,6 +2,8 @@
 
 **An unattended scheduling agent for your inbox, with every action going through a policy enforced in code.**
 
+Demo video (2:48, one unattended live run plus the kill switch): https://www.youtube.com/watch?v=iw26dqoKgiw
+
 Airlock watches an inbox and handles each email without help. It works out what the sender wants, checks your calendar, and then books the meeting, sends a confirmation and files a follow-up. When a booking is not safe or not possible, it proposes times, asks clarifying questions, or flags the email for you.
 
 The model can only *ask* for actions. Code decides whether they happen:
