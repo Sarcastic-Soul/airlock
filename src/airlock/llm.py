@@ -105,7 +105,10 @@ def _retry_delay(text: str) -> float | None:
 
 
 def _redact(text: str) -> str:
-    return _KEY_RE.sub("[key removed]", text)
+    """Remove anything shaped like a Gemini key, and the key we are actually using, from text."""
+    text = _KEY_RE.sub("[key removed]", text)
+    live = os.environ.get("GEMINI_API_KEY")
+    return text.replace(live, "[key removed]") if live and len(live) >= 8 else text
 
 
 _VOLATILE = [
@@ -261,7 +264,7 @@ class LLM:
                     "llm_error",
                     model=model,
                     status=status,
-                    error=str(e)[:300],
+                    error=_redact(str(e))[:300],
                     body=_redact(body),
                     retry_in=wait,
                     attempt=attempt + 1,
@@ -270,4 +273,4 @@ class LLM:
                 if status in (400, 401, 403, 404):
                     break
                 await asyncio.sleep(wait)
-        raise RuntimeError(f"LLM call failed after retries: {last}")
+        raise RuntimeError(_redact(f"LLM call failed after retries: {last}"))

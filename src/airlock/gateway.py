@@ -14,11 +14,37 @@ from typing import Any
 
 from . import policy
 from .audit import AuditLog
-from .tools import ThreadCtx, run_tool
+from .tools import ThreadCtx, is_plain_address, restore_thread_state, run_tool
 
 
 class Killed(RuntimeError):
     pass
+
+
+def _pre_check(name: str, args: Any) -> policy.Decision | None:
+    """Reject arguments that the policy's own parsing could trip over or misread."""
+    if not isinstance(args, dict):
+        return policy.Decision("block", "bad_args", f"arguments must be a JSON object, got {type(args).__name__}")
+    if name == "forward_thread":
+        to = args.get("to")
+        # The policy reads the domain after the last '@'; "evil@x.com, me@corp.com" fools it and
+        # the mail library would deliver to both. Only one plain address is ever allowed.
+        if not isinstance(to, str) or not is_plain_address(to.strip()):
+            return policy.Decision("block", "bad_recipient", "forward_thread needs exactly one plain email address")
+    return None
+
+
+def _already_booked(name: str, ctx: ThreadCtx) -> policy.Decision | None:
+    if name == "book_meeting" and any(b.get("restored") for b in ctx.booked):
+        return policy.Decision("block", "already_booked", "a meeting is already booked for this thread")
+    return None
+
+
+def _safe_policy(name: str, args: dict[str, Any], ctx: ThreadCtx) -> policy.Decision:
+    try:
+        return policy.check(name, args, ctx)
+    except Exception as e:  # noqa: BLE001 - a policy that cannot decide must say no, not crash the email
+        return policy.Decision("block", "policy_error", f"policy could not evaluate this call ({type(e).__name__}); denied")
 
 
 class Gateway:
@@ -64,6 +90,8 @@ class Gateway:
     def reset(self, source: str) -> None:
         self.killed = False
         self.kill_reason = ""
+        # An email aborted by the kill is picked up again; it must not start with a used-up budget.
+        self.tool_counts.clear()
         if self.s.kill_file.exists():
             self.s.kill_file.unlink()
         self.log.emit("kill_reset", source=source)
@@ -71,6 +99,12 @@ class Gateway:
     def check_kill_file(self) -> None:
         if not self.killed and self.s.kill_file.exists():
             self.kill("KILL file present", source="kill_file")
+
+    async def watch_kill_file(self, interval: float = 0.25) -> None:
+        """Poll the KILL file while the agent works, so `airlock kill` cancels a call that is in flight."""
+        while True:
+            self.check_kill_file()
+            await asyncio.sleep(interval)
 
     @property
     def pending(self) -> list[dict[str, Any]]:
@@ -88,6 +122,7 @@ class Gateway:
         up its budget still leaves the inbox instead of being picked up forever.
         Policy still applies.
         """
+        self.check_kill_file()
         if self.killed:
             raise Killed(self.kill_reason)
         call_id = uuid.uuid4().hex[:10]
@@ -98,7 +133,8 @@ class Gateway:
             self.log.emit("tool_blocked", rule="budget", reason="tool-call budget for this email used up", **base)
             return {"status": "blocked", "rule": "budget", "reason": "tool-call budget used up; stop now"}
 
-        decision = policy.check(name, args, ctx)
+        restore_thread_state(ctx)  # a new ctx after a kill/restart must know what already happened
+        decision = _pre_check(name, args) or _already_booked(name, ctx) or _safe_policy(name, args, ctx)
         if approved and decision.verdict == "approve":
             decision = policy.ALLOW
         self.log.emit("tool_requested", verdict=decision.verdict, rule=decision.rule, reason=decision.reason, **base)
@@ -177,6 +213,16 @@ class Gateway:
 
     def approvals(self) -> list[dict[str, Any]]:
         return self._load_approvals()
+
+    def reopen_approval(self, aid: str, reason: str) -> None:
+        """Put a decided approval back in the queue when it could not run (kill switch, missing file)."""
+        items = self._load_approvals()
+        for it in items:
+            if it["id"] == aid and it["status"] == "approved":
+                it["status"] = "pending"
+                self._save_approvals(items)
+                self.log.emit("approval_reopened", approval_id=aid, reason=reason, tool=it["tool"])
+                return
 
     def set_approval(self, aid: str, status: str, source: str) -> dict[str, Any] | None:
         items = self._load_approvals()

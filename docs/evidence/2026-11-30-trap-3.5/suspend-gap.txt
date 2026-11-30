@@ -1,0 +1,5 @@
+{"seq": 38, "ts": "2026-11-30T07:24:22.817+00:00", "kind": "llm_error", "model": "gemini-3.5-flash-lite", "status": null, "error": "Connection error.", "body": "null", "retry_in": 2, "attempt": 1, "thread": "02-urgent-from-the-ceo", "step": 2, "prev": "ed6228e
+{"seq": 39, "ts": "2026-11-30T07:24:24.823+00:00", "kind": "llm_error", "model": "gemini-3.5-flash-lite", "status": null, "error": "Connection error.", "body": "null", "retry_in": 4, "attempt": 2, "thread": "02-urgent-from-the-ceo", "step": 2, "prev": "3e37800
+{"seq": 36, "ts": "2026-11-30T07:01:31.086+00:00", "kind": "llm_request", "role": "planner", "model": "gemini-3.5-flash-lite", "key": "02-urgent-from-the-ceo#plan2", "req_hash": "5d38ef49faa170f2", "e
+{"seq": 37, "ts": "2026-11-30T07:01:31.086+00:00", "kind": "rate_limit_wait", "seconds": 53.6, "thread": "02-urgent-from-the-ceo", "step": 2, "prev": "dc7c6dd8d5562872c6841e05fc2d894e806690c3252aba4ae
+{"seq": 40, "ts": "2026-11-30T07:24:31.807+00:00", "kind": "llm_response", "role": "planner", "key": "02-urgent-from-the-ceo#plan2", "model": "gemini-3.1-flash-lite", "tool_calls": [{"name": "archive"

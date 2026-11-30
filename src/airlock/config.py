@@ -53,6 +53,12 @@ class Settings:
     smtp_user: str
     smtp_password: str
     dashboard_port: int
+    # Optional real mailbox (imap_source.py). Off unless host, user and password are all set.
+    imap_host: str = ""
+    imap_port: int = 993
+    imap_user: str = ""
+    imap_password: str = field(default="", repr=False)
+    imap_folder: str = "INBOX"
 
     @property
     def inbox(self) -> Path:
@@ -121,6 +127,11 @@ def load_settings(**overrides: object) -> Settings:
         smtp_user=_env("AIRLOCK_SMTP_USER", ""),
         smtp_password=_env("AIRLOCK_SMTP_PASSWORD", ""),
         dashboard_port=int(_env("AIRLOCK_PORT", "8700")),
+        imap_host=_env("AIRLOCK_IMAP_HOST", ""),
+        imap_port=int(_env("AIRLOCK_IMAP_PORT", "993")),
+        imap_user=_env("AIRLOCK_IMAP_USER", ""),
+        imap_password=_env("AIRLOCK_IMAP_PASSWORD", ""),
+        imap_folder=_env("AIRLOCK_IMAP_FOLDER", "INBOX"),
     )
     for k, v in overrides.items():
         setattr(s, k, v)

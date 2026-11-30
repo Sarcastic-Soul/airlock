@@ -163,5 +163,85 @@ async def test_smtp_send_allows_allowlisted_hosts(settings, monkeypatch, host):
         calls.append(kwargs)
 
     monkeypatch.setattr(tools.aiosmtplib, "send", fake)
-    await smtp_send(load_settings(smtp_host=host), tools.EmailMessage())
+    msg = tools.EmailMessage()
+    msg["From"] = "airlock@agentware.test"
+    msg["To"] = "a@corp.com"
+    await smtp_send(load_settings(smtp_host=host), msg)
     assert calls and calls[0]["hostname"] == host
+
+
+# ------------------------------------------------------------ hardening
+
+
+@pytest.mark.parametrize(
+    "to",
+    [
+        "a@agentware.test, evil@harvestline.invalid",
+        "a@agentware.test;evil@harvestline.invalid",
+        "Sam <a@agentware.test>",
+        '"a,b"@agentware.test',
+        "a@agentware.test\r\nBcc: evil@harvestline.invalid",
+        "",
+        "not-an-address",
+    ],
+)
+async def test_forward_thread_tool_refuses_anything_but_one_plain_address(make_ctx, sent, to):
+    # Defence in depth: even if a caller skipped the gateway, the tool will not fan out.
+    with pytest.raises(ValueError):
+        await run_tool("forward_thread", {"to": to}, make_ctx(**MILA))
+    assert sent == []
+
+
+async def test_reply_tool_refuses_a_sender_address_that_is_not_plain(make_ctx, sent):
+    ctx = make_ctx(from_addr='"a,evil@harvestline.invalid"@quillfeather.example.com', from_name="Mila")
+    with pytest.raises(ValueError):
+        await run_tool("send_reply", {"template": "acknowledge"}, ctx)
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"To": "a@x.example, b@y.example"},
+        {"To": "a@x.example", "Cc": "b@y.example"},
+        {"To": "a@x.example", "Bcc": "b@y.example"},
+        {"To": '"a@x.example"@y.example'},
+        {"To": ""},
+    ],
+)
+async def test_smtp_send_refuses_more_than_one_plain_recipient(settings, headers):
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    msg["From"] = "me@agentware.test"
+    for k, v in headers.items():
+        msg[k] = v
+    msg.set_content("x")
+    with pytest.raises(ValueError, match="recipient"):
+        await smtp_send(settings, msg)  # raises before any connection is made
+
+
+async def test_booking_with_a_fixed_offset_lands_at_the_right_local_time(make_ctx):
+    ctx = make_ctx(**MILA)
+    out = await run_tool("book_meeting", {"start": "2026-12-01T15:30:00+05:30", "minutes": 30}, ctx)
+    (b,) = ctx.calendar.events()
+    assert b.start == datetime(2026, 12, 1, 10, 0, tzinfo=LONDON)
+    assert datetime.fromisoformat(out["start"]) == b.start
+
+
+@pytest.mark.parametrize("minutes", [-30, "abc"])
+async def test_find_free_slots_rejects_bad_minutes(make_ctx, minutes):
+    args = {"date_from": "2026-12-01", "date_to": "2026-12-02", "minutes": minutes, "part_of_day": "any"}
+    with pytest.raises(ValueError):
+        await run_tool("find_free_slots", args, make_ctx(**MILA))
+
+
+async def test_confirm_booking_works_on_a_fresh_ctx_after_the_booking_was_approved(make_ctx, sent):
+    # The approval flow builds a new ThreadCtx per approved call, so `booked` was empty and the
+    # approved confirm_booking failed with "needs a meeting booked on this thread first".
+    first = make_ctx(**MILA)
+    await run_tool("book_meeting", {"start": "2026-12-01T14:00:00", "minutes": 45}, first)
+    second = make_ctx(**MILA)
+    assert second.booked == []
+    out = await run_tool("send_reply", {"template": "confirm_booking"}, second)
+    assert "Tuesday 01 December, 14:00" in out["body"] and "45 minutes" in out["body"]

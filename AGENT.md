@@ -6,7 +6,7 @@ Inbox & Calendar.
 
 ## What it does
 
-Airlock watches an inbox folder. For each new email it works out what the sender wants, checks the calendar, and acts without a human:
+Airlock watches an inbox folder (optionally filled from a real IMAP test mailbox). For each new email it works out what the sender wants, checks the calendar, and acts without a human:
 
 - Books the meeting, sends a confirmation and files a follow-up.
 - Proposes free times when the sender did not pick one.
@@ -29,7 +29,7 @@ Calls go through Gemini's OpenAI-compatible endpoint, using the `openai` Python 
 
 ## Stack
 
-Python 3.13 and `uv`. FastAPI and Server-Sent Events for the dashboard. `aiosmtpd` is a local SMTP sink, and `aiosmtplib` sends to it. `icalendar` and a local `.ics` file hold the calendar. `beautifulsoup4` renders the visible text of HTML mail. `pytest` and `ruff` cover tests and linting.
+Python 3.13 and `uv`. FastAPI and Server-Sent Events for the dashboard. `aiosmtpd` is a local SMTP sink, and `aiosmtplib` sends to it. The optional real-mailbox source uses the standard library `imaplib`. `icalendar` and a local `.ics` file hold the calendar. `beautifulsoup4` renders the visible text of HTML mail. `pytest` and `ruff` cover tests and linting.
 
 ## Architecture
 
@@ -78,8 +78,9 @@ There is no tool that reads files, environment variables or secrets, browses the
 ## Permissions
 
 - **Mail:** sends only to `127.0.0.1` / `localhost` (the local sink) or `smtp.ethereal.email`, set by an allowlist in code (`tools.SMTP_HOST_ALLOWLIST`).
+- **Inbox (optional):** when `AIRLOCK_IMAP_HOST`, `AIRLOCK_IMAP_USER` and `AIRLOCK_IMAP_PASSWORD` are set, `imap_source.py` fetches UNSEEN mail over IMAP with TLS into `sandbox/inbox/`. It only connects to `imap.ethereal.email` (plus hosts in `AIRLOCK_IMAP_ALLOW`). It has no tool the model can call; it only drops `.eml` files, and the normal pipeline takes over.
 - **Files:** writes only inside `sandbox/` and `runs/`.
-- **Network:** only the Gemini API and the SMTP allowlist.
+- **Network:** only the Gemini API, the SMTP allowlist and (if set) the IMAP allowlist.
 
 ## Unattended
 

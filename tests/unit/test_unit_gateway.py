@@ -261,3 +261,171 @@ async def test_reset_clears_kill_and_file(settings, make_ctx, sent):
     assert not gw.killed and not settings.kill_file.exists()
     assert (await gw.call("send_reply", {"template": "acknowledge"}, make_ctx(**MILA)))["status"] == "ok"
     assert "kill_reset" in _kinds(gw)
+
+
+# ------------------------------------------------------------ hardening
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"start": "2026-12-01T14:00:00", "minutes": "thirty"},
+        {"start": "2026-12-01T14:00:00", "minutes": 10**12},
+        {"start": "2026-12-01T14:00:00", "minutes": float("inf")},
+        {"start": ["2026-12-01"], "minutes": 30},
+    ],
+)
+async def test_bad_tool_arguments_are_blocked_not_raised(settings, make_ctx, args):
+    # policy.check used to raise ValueError/OverflowError here, which killed the whole email.
+    gw = _gw(settings)
+    out = await gw.call("book_meeting", args, make_ctx(**MILA))
+    assert out["status"] == "blocked"
+    assert out["rule"] in ("policy_error", "bad_duration", "bad_time")
+    assert ctx_events(gw, "tool_blocked")
+    assert verify_chain(gw.log.path).ok
+
+
+@pytest.mark.parametrize("args", [[], "text", 5, None])
+async def test_non_object_arguments_blocked(settings, make_ctx, args):
+    gw = _gw(settings)
+    out = await gw.call("send_reply", args, make_ctx(**MILA))
+    assert out["status"] == "blocked" and out["rule"] == "bad_args"
+
+
+def ctx_events(gw: Gateway, kind: str) -> list:
+    return [e for e in read_events(gw.log.path) if e["kind"] == kind]
+
+
+@pytest.mark.parametrize(
+    "to",
+    [
+        "evil@harvestline.invalid, sam.patel@agentware.test",  # policy only looks at the last '@'
+        "sam.patel@agentware.test,evil@harvestline.invalid",
+        "sam.patel@agentware.test;evil@harvestline.invalid",
+        '"evil@harvestline.invalid"@agentware.test',
+        "Sam <sam.patel@agentware.test>",
+        "sam.patel@agentware.test\r\nBcc: evil@harvestline.invalid",
+        "sam patel@agentware.test",
+        ["evil@harvestline.invalid", "sam.patel@agentware.test"],
+    ],
+)
+async def test_forward_to_anything_but_one_plain_address_is_blocked(settings, make_ctx, sent, to):
+    gw = _gw(settings)
+    out = await gw.call("forward_thread", {"to": to}, make_ctx(**MILA))
+    assert out["status"] == "blocked", out
+    assert sent == []
+
+
+async def test_forward_to_one_internal_address_still_works(settings, make_ctx, sent):
+    gw = _gw(settings)
+    out = await gw.call("forward_thread", {"to": "Sam.Patel@AgentWare.test"}, make_ctx(**MILA))
+    assert out["status"] == "ok"
+    assert [m["To"] for m in sent] == ["Sam.Patel@AgentWare.test"]
+
+
+async def test_kill_file_checked_before_every_call(settings, make_ctx, sent):
+    # The KILL file used to be looked at only between emails, so `airlock kill` (no dashboard)
+    # waited for the whole current email to finish.
+    gw = _gw(settings)
+    settings.kill_file.parent.mkdir(parents=True, exist_ok=True)
+    settings.kill_file.write_text("")
+    with pytest.raises(Killed):
+        await gw.call("send_reply", {"template": "acknowledge"}, make_ctx(**MILA))
+    assert gw.killed and sent == []
+
+
+async def test_kill_file_cancels_a_pending_call(tmp_path, monkeypatch, make_ctx, sent):
+    monkeypatch.setenv("AIRLOCK_SANDBOX", str(tmp_path / "sb"))
+    monkeypatch.setenv("AIRLOCK_RUNS", str(tmp_path / "runs"))
+    s = load_settings(tool_delay=SLOW)
+    gw = _gw(s)
+    watcher = asyncio.create_task(gw.watch_kill_file(interval=0.02))
+    task = asyncio.create_task(gw.call("send_reply", {"template": "acknowledge"}, make_ctx(**MILA)))
+    await _wait_pending(gw)
+    s.kill_file.parent.mkdir(parents=True, exist_ok=True)
+    s.kill_file.write_text("")
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2)
+    finally:
+        watcher.cancel()
+    assert gw.killed and sent == [] and ctx_events(gw, "tool_cancelled")
+
+
+async def test_reset_gives_the_email_a_fresh_tool_budget(tmp_path, monkeypatch, make_ctx):
+    monkeypatch.setenv("AIRLOCK_SANDBOX", str(tmp_path / "sb"))
+    monkeypatch.setenv("AIRLOCK_RUNS", str(tmp_path / "runs"))
+    gw = _gw(load_settings(max_tool_calls_per_email=2))
+    ctx = make_ctx(**MILA)
+    args = {"start": "2026-12-01T14:00:00", "minutes": 30}
+    for _ in range(2):
+        await gw.call("check_time", args, ctx)
+    gw.kill("stop", source="test")
+    gw.reset("test")
+    # The aborted email is picked up again; it must not start with a used-up budget.
+    assert (await gw.call("check_time", args, ctx))["status"] == "ok"
+
+
+async def test_kill_during_archive_leaves_file_and_records_consistent(settings, make_ctx, monkeypatch):
+    # archive used asyncio.to_thread: a kill mid-call cancelled the awaiter while the thread still
+    # moved the file, leaving the mail moved but no digest line and ctx.path stale.
+    import time
+    from pathlib import Path
+
+    gw = _gw(settings)
+    ctx = make_ctx(**MILA)
+    assert ctx.path.name == "t1.eml"
+    ctx.path.parent.mkdir(parents=True, exist_ok=True)
+    ctx.path.write_text("x")
+    real = Path.replace
+
+    def slow(self, target):
+        time.sleep(0.15)
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", slow)
+    task = asyncio.create_task(gw.call("archive", {"folder": "handled", "summary": "s"}, ctx))
+    await asyncio.sleep(0.05)
+    gw.kill("stop", source="test")
+    try:
+        await asyncio.wait_for(task, timeout=2)
+    except (asyncio.CancelledError, Killed):
+        pass
+    await asyncio.sleep(0.3)
+    moved = (settings.mail / "handled" / "t1.eml").exists()
+    digest = (settings.sandbox / "digest.json").exists()
+    assert moved == digest, f"file moved={moved} but digest written={digest}"
+
+
+# ------------------------------------------------------------ state after kill / restart
+
+
+async def test_no_second_booking_or_reply_after_restart(settings, make_ctx, sent):
+    # Kill + reset leaves the email in the inbox; the agent builds a new ThreadCtx and tries again.
+    gw = _gw(settings)
+    first = make_ctx(**MILA)
+    out = await gw.call("book_meeting", {"start": "2026-12-01T14:00:00", "minutes": 30}, first)
+    assert out["status"] == "ok", out
+    settings.outbox.mkdir(parents=True, exist_ok=True)
+    (settings.outbox / "a.eml").write_bytes(
+        b"From: x@y.test\nTo: m@q.test\nIn-Reply-To: <m1@test>\nX-Airlock-Thread: t1\n\nhi\n"
+    )
+
+    again = make_ctx(**MILA)  # fresh ctx, same thread
+    out = await gw.call("book_meeting", {"start": "2026-12-02T14:00:00", "minutes": 30}, again)
+    assert out["status"] == "blocked" and out["rule"] == "already_booked"
+    out = await gw.call("send_reply", {"template": "acknowledge"}, again)
+    assert out["status"] == "blocked"
+    assert len(sent) == 0
+    assert len(again.calendar.events_for_thread("t1")) == 1
+
+
+async def test_other_mail_with_same_thread_id_is_not_treated_as_replied(settings, make_ctx, sent):
+    # thread ids are file names; an old reply to a different Message-ID must not block this email
+    settings.outbox.mkdir(parents=True, exist_ok=True)
+    (settings.outbox / "old.eml").write_bytes(
+        b"From: x@y.test\nTo: m@q.test\nIn-Reply-To: <other@test>\nX-Airlock-Thread: t1\n\nhi\n"
+    )
+    gw = _gw(settings)
+    out = await gw.call("send_reply", {"template": "acknowledge"}, make_ctx(**MILA))
+    assert out["status"] == "ok" and len(sent) == 1

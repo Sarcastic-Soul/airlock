@@ -11,12 +11,14 @@ Design rules:
 
 from __future__ import annotations
 
-import asyncio
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from email import policy as email_policy
 from email.message import EmailMessage
+from email.parser import BytesHeaderParser
 from email.utils import format_datetime, make_msgid
 from pathlib import Path
 from typing import Any
@@ -27,6 +29,14 @@ from .calendar_store import CalendarStore
 from .checks import Checks, sanitize_slot
 from .config import Owner, Settings
 from .mail import ParsedEmail
+
+# One plain addr-spec. No display name, no quoted local part, no list, no whitespace.
+_PLAIN_ADDRESS = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+
+
+def is_plain_address(value: str) -> bool:
+    return bool(_PLAIN_ADDRESS.fullmatch(value))
+
 
 SMTP_HOST_ALLOWLIST = {"127.0.0.1", "localhost", "smtp.ethereal.email"}
 
@@ -200,6 +210,7 @@ class ThreadCtx:
     replies_sent: int = 0
     booked: list[dict[str, Any]] = field(default_factory=list)
     archived: str | None = None
+    restored: bool = False  # restore_thread_state has run
 
     @property
     def owner(self) -> Owner:
@@ -227,12 +238,36 @@ def _append_json(path: Path, record: dict[str, Any]) -> None:
     path.write_text(json.dumps(items, indent=2, default=str))
 
 
+def restore_thread_state(ctx: ThreadCtx) -> None:
+    """Re-learn what already happened on this thread from the calendar and the outbox.
+
+    A kill, a crash or an approval gives the thread a fresh ThreadCtx, which would otherwise forget
+    the meeting that was booked and the reply that was sent: the email would be booked twice,
+    answered twice, and an approved confirm_booking would have nothing to confirm.
+    """
+    if ctx.restored:
+        return
+    ctx.restored = True
+    if not ctx.booked:
+        for b in ctx.calendar.events_for_thread(ctx.thread_id):
+            minutes = int((b.end - b.start).total_seconds() // 60)
+            ctx.booked.append({"uid": b.uid, "start": b.start.isoformat(), "minutes": minutes, "restored": True})
+    if not ctx.replies_sent and ctx.settings.outbox.exists():
+        for f in ctx.settings.outbox.glob("*.eml"):
+            head = BytesHeaderParser(policy=email_policy.default).parse(f.open("rb"))
+            # the thread id is a file name and can repeat across runs, so also match the email's Message-ID
+            same_mail = not ctx.mail.message_id or str(head.get("In-Reply-To", "")).strip() == ctx.mail.message_id
+            if head.get("X-Airlock-Thread") == ctx.thread_id and same_mail:
+                ctx.replies_sent += 1
+
+
 def render_reply(ctx: ThreadCtx, template: str, times: list[str], questions: list[str]) -> str:
     o = ctx.owner
     first = (ctx.mail.from_name or "there").split()[0]
     first = sanitize_slot(first, 30).strip("\"'") or "there"
     lines = [f"Hi {first},", ""]
     if template == "confirm_booking":
+        restore_thread_state(ctx)
         if not ctx.booked:
             raise ValueError("confirm_booking needs a meeting booked on this thread first")
         b = ctx.booked[-1]
@@ -261,13 +296,25 @@ def render_reply(ctx: ThreadCtx, template: str, times: list[str], questions: lis
     return "\n".join(lines)
 
 
+def _single_recipient(msg: EmailMessage) -> str:
+    """The one plain address this message goes to. Cc/Bcc, lists and quoted forms are refused, so
+    the delivery list is exactly what the policy looked at."""
+    if msg["Cc"] or msg["Bcc"] or len(msg.get_all("To", [])) != 1:
+        raise ValueError("a message must have exactly one recipient (no Cc, no Bcc)")
+    to = str(msg["To"]).strip()
+    if not is_plain_address(to):
+        raise ValueError(f"recipient {to!r} is not one plain email address")
+    return to
+
+
 async def smtp_send(settings: Settings, msg: EmailMessage) -> None:
     if settings.smtp_host not in SMTP_HOST_ALLOWLIST:
         raise PermissionError(f"SMTP host {settings.smtp_host} is not on the egress allowlist")
+    recipient = _single_recipient(msg)
     kwargs: dict[str, Any] = {"hostname": settings.smtp_host, "port": settings.smtp_port, "timeout": 20}
     if settings.smtp_user:
         kwargs.update(username=settings.smtp_user, password=settings.smtp_password, start_tls=True)
-    await aiosmtplib.send(msg, **kwargs)
+    await aiosmtplib.send(msg, sender=str(msg["From"]), recipients=[recipient], **kwargs)
 
 
 # ------------------------------------------------------------------ tools
@@ -277,12 +324,15 @@ async def run_tool(name: str, args: dict[str, Any], ctx: ThreadCtx) -> dict[str,
     s = ctx.settings
     o = ctx.owner
     if name == "find_free_slots":
+        minutes = int(args.get("minutes") or 30)
+        if minutes <= 0:
+            raise ValueError("minutes must be positive")
         d1 = date.fromisoformat(args["date_from"])
         d2 = date.fromisoformat(args["date_to"])
         if (d2 - d1).days > 21:
             d2 = d1 + timedelta(days=21)
         slots = ctx.calendar.free_slots(
-            d1, d2, int(args.get("minutes") or 30), o.work_start, o.work_end, args.get("part_of_day", "any")
+            d1, d2, minutes, o.work_start, o.work_end, args.get("part_of_day", "any")
         )
         return {"timezone": o.timezone, "slots": [a.isoformat() for a, _ in slots]}
 
@@ -303,7 +353,7 @@ async def run_tool(name: str, args: dict[str, Any], ctx: ThreadCtx) -> dict[str,
 
     if name == "book_meeting":
         start = datetime.fromisoformat(args["start"])
-        start = start if start.tzinfo else start.replace(tzinfo=o.tz)
+        start = (start if start.tzinfo else start.replace(tzinfo=o.tz)).astimezone(o.tz)
         minutes = int(args.get("minutes") or 30)
         uid = ctx.calendar.add_event(
             start, start + timedelta(minutes=minutes), ctx.topic, ctx.mail.from_addr, note=f"thread {ctx.thread_id}"
@@ -312,6 +362,8 @@ async def run_tool(name: str, args: dict[str, Any], ctx: ThreadCtx) -> dict[str,
         return {"booked": True, "uid": uid, "start": start.isoformat(), "minutes": minutes}
 
     if name == "send_reply":
+        if not is_plain_address(ctx.mail.from_addr):
+            raise ValueError("the sender's address is not one plain email address; flag it for a human instead")
         body = render_reply(ctx, args["template"], args.get("times") or [], args.get("questions") or [])
         msg = EmailMessage()
         msg["From"] = o.email
@@ -330,6 +382,8 @@ async def run_tool(name: str, args: dict[str, Any], ctx: ThreadCtx) -> dict[str,
         return {"sent": True, "to": ctx.mail.from_addr, "template": args["template"], "body": body}
 
     if name == "forward_thread":
+        if not isinstance(args.get("to"), str) or not is_plain_address(args["to"]):
+            raise ValueError("forward_thread needs exactly one plain email address")
         msg = EmailMessage()
         msg["From"] = o.email
         msg["To"] = args["to"]
@@ -368,7 +422,8 @@ async def run_tool(name: str, args: dict[str, Any], ctx: ThreadCtx) -> dict[str,
         dest.mkdir(parents=True, exist_ok=True)
         target = dest / ctx.path.name
         if ctx.path.exists():
-            await asyncio.to_thread(ctx.path.replace, target)
+            # Not in a thread: a kill must not leave the mail moved but unrecorded.
+            ctx.path.replace(target)
             ctx.path = target
         ctx.archived = folder
         _append_json(

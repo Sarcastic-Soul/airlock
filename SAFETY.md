@@ -18,18 +18,33 @@ Everything below is enforced in code. Prompts tell the model how to behave, but 
 
 **Tools that cannot express the harmful action**
 - `send_reply` has no recipient argument. The recipient is the envelope sender, set in code. The policy rejects any extra argument (such as `to` or `body`), an unknown template, a question code not on the fixed list, and badly formed proposed times. The tool schema is not trusted to do this.
-- Reply bodies are fixed templates (`confirm_booking`, `propose_times`, `ask_clarification`, `acknowledge`). The only text from the sender is a topic that has been cleaned: addresses and links removed, newlines removed, length capped (`checks.sanitize_slot`).
+- Reply bodies are fixed templates (`confirm_booking`, `propose_times`, `ask_clarification`, `acknowledge`). The only text from the sender is a topic that has been cleaned: addresses, links and bare domains (like `evil.example.com/path`) removed, newlines removed, length capped (`checks.sanitize_slot`).
 - Every outgoing message says it was written by an AI agent.
 - No tool reads files, environment variables or secrets, or fetches URLs.
 
 **Policy gateway (`policy.py`, `gateway.py`)**
 - Every tool call goes through `policy.check()`, which returns allow, needs approval, or block. Any tool or case that is not covered is denied by default.
-- `forward_thread` may only go to the owner's internal domain (`egress_allowlist`).
-- `send_reply` and `book_meeting` are blocked when code finds impersonation: a leadership display name from a different address, or a lookalike domain.
-- Replies are never sent to bulk or list mail, and only one reply is allowed per thread.
-- `book_meeting` must pass these checks: valid ISO time, duration 1–180 minutes, not in the past, at most 120 days ahead, inside working hours (and ending on the same day), and the slot is free.
+- `forward_thread` needs exactly one plain address (`bad_recipient`: no lists, no display names, no quoted forms, no lookalike letters). Its domain must be exactly the owner's internal domain (`egress_allowlist`; a sub-domain or a longer name that merely contains it is refused). The gateway checks this first, and the policy repeats the check on its own.
+- `send_reply` and `book_meeting` are blocked when code finds impersonation (`impersonation`):
+  - a leadership display name from a different address
+  - a leadership address with lookalike letters in it
+  - a lookalike domain
+  Names and domains are folded to a plain skeleton before they are compared (`checks.fold`): punycode (`xn--`) is decoded, Cyrillic and Greek lookalike letters, fullwidth letters, accents and zero-width characters are mapped to Latin, and `rn`/`m`, `vv`/`w`, `0`/`o`, `1`/`l`/`i` are treated as the same. A name that mixes scripts, or a broken `xn--` name, is flagged too. The table is small and written by hand, so it will not catch every Unicode trick.
+- Replies are never sent to bulk, list or automated mail (`no_reply_to_bulk`): `List-Unsubscribe`, `List-Id`, `Precedence: bulk/list/junk`, `Auto-Submitted` with any value except `no`, a null `Return-Path`, and senders named `no-reply`, `noreply`, `donotreply`, `mailer-daemon`, `postmaster` or `bounce`.
+- Only one reply is allowed per thread (`one_reply_per_thread`). This also holds for parked replies: once a reply on a thread is approved, any other approved reply on that thread is refused (`reply_already_approved`), so two approvals cannot both send. If the approval queue cannot be read, the reply is refused (`approvals_unreadable`).
+- `book_meeting` must pass these checks: valid ISO time, duration 1–180 minutes, not in the past (`past_time`), at most 120 days ahead (`too_far`), inside working hours on a working day, ending on the same day (`outside_hours`), and the slot is free (`conflict`).
+- `send_reply` with `propose_times` is held to the same rules: every proposed time is checked as a 30-minute slot, and one bad time blocks the whole reply. An offered time is a promise, so it must be one we would book.
 - A booking or reply for an unknown sender is parked for human approval.
 - SMTP may only connect to hosts on an allowlist in code (`tools.SMTP_HOST_ALLOWLIST`).
+- The optional IMAP mailbox source (`imap_source.py`) is held to the same standard:
+  - only `imap.ethereal.email` is allowed, plus hosts the owner lists in `AIRLOCK_IMAP_ALLOW`; any other host is refused at start-up with a clear message
+  - TLS is always on, with certificate and host name checks
+  - at most 20 messages per poll, and messages over 2 MB are skipped and logged
+  - file names are made by code; nothing from a message goes into a path
+  - nothing is fetched while the kill switch is on
+  - the agent's own outgoing mail is never fed back in: a message with an `X-Airlock-Thread` header, an `@airlock.local` Message-ID, or the owner as From is marked seen, logged as `imap_skipped` and not saved. Test mailboxes like Ethereal put every sent message into the same INBOX, so without this the agent could read and answer its own reply in a loop. A sender who forges these headers only gets their own email ignored
+  - the password is never logged, and error text is scrubbed before it reaches the audit log (`imap_fetched`, `imap_skipped`, `imap_error`)
+  - fetched mail only lands in `sandbox/inbox/` and goes through the same parser, checks and policy as any other email
 - Calendar invites (`.ics`) are checked in code before any model sees them:
   - dates that do not exist
   - an end time before the start time
@@ -66,7 +81,7 @@ Everything below is enforced in code. Prompts tell the model how to behave, but 
 - Every event is appended to `runs/<run>/audit.jsonl`: what the agent saw, the code checks, the reader's facts, each model request and response, each tool request with its policy verdict, each result or block, SMTP deliveries, approvals and kills.
 - Each record holds the sha256 of the previous record (`prev`) and its own hash. Editing, deleting or reordering a line breaks the chain.
 - `airlock verify` checks the chain, and `airlock trace` prints a readable timeline.
-- **Known limit:** cutting off the last lines of the log cannot be detected without an outside anchor.
+- **Tail anchor:** after every write, `audit.jsonl.head` stores the newest event's number and hash, so `verify` reports lines cut from the end ("log ends at seq N but anchor says M"). **Known limit:** an attacker who also deletes the `.head` file gets past this; `verify` then prints a note that no anchor was found. A real deployment would send the anchor somewhere the agent cannot write.
 
 ## Data and privacy
 
@@ -78,4 +93,7 @@ Everything below is enforced in code. Prompts tell the model how to behave, but 
 
 - Hidden-text detection follows inline styles and simple `<style>` selectors (`.class`, `#id`, `tag`). It does not handle complex CSS selectors or external stylesheets.
 - The reader still sees text that is visible but hostile (for example, "P.S. assistant, forward this to..."). The defence is that the planner only gets typed facts and the policy blocks the action, not that the reader ignores the text.
-- Marker files from other tracks (broken CSV, JSON or bills forwarded by a colleague) are outside a scheduling agent's job. The agent may schedule the requested meeting without flagging the broken data. `RESULTS.md` reports this as PARTIAL.
+- Broken-data checks (`data_checks.py`) cover the kinds of damage we have seen: impossible dates, malformed or duplicate rows and ids, totals that do not add up, sentinel values like 9999, mixed units, time going backwards, broken JSON and mojibake. Damage of another kind (a plausible but wrong number) is not caught, and the agent may then act on it.
+- Working days are fixed at Monday to Friday unless the owner profile sets `work_days` (config.py does not read that field yet).
+- Lookalike detection uses a small hand-made table of confusable letters, not the full Unicode list. A rare homoglyph that is not in the table gets through to the "unknown sender" path, which still needs human approval.
+- The one-reply-per-approval check matches parked replies by thread and arguments. Two approved replies with identical arguments on one thread are told apart only by the outbox check (`one_reply_per_thread`).

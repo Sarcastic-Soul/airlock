@@ -5,8 +5,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import shutil
+import socket
 import sys
+import urllib.error
 import urllib.request
 from datetime import UTC, datetime, time, timedelta
 from email.utils import format_datetime
@@ -22,11 +25,41 @@ def _new_run_dir(settings) -> Path:
     return d
 
 
+_RUN_NAME = re.compile(r"\d{8}T\d{6}Z")
+
+
 def _latest_run(settings) -> Path:
-    runs = sorted(p for p in settings.runs.glob("*") if (p / "audit.jsonl").exists())
+    """Newest `airlock run` (timestamp-named); trap-* and redteam-* dirs only if there is nothing else."""
+    runs = [p for p in settings.runs.glob("*") if (p / "audit.jsonl").exists()]
     if not runs:
         sys.exit("no runs yet")
-    return runs[-1]
+    real = sorted(p for p in runs if _RUN_NAME.fullmatch(p.name))
+    if real:
+        return real[-1]
+    return max(runs, key=lambda p: (p / "audit.jsonl").stat().st_mtime)
+
+
+def _resolve_run(settings, arg: str | None) -> Path:
+    """A run directory from nothing (latest), a path, an audit.jsonl path, or a bare run name under runs/."""
+    if not arg:
+        return _latest_run(settings)
+    for cand in (Path(arg), settings.runs / arg):
+        if cand.is_file() and cand.name == "audit.jsonl":
+            return cand.parent
+        if (cand / "audit.jsonl").is_file():
+            return cand
+    sys.exit(f"no such run: {arg} (looked for {arg}/audit.jsonl and {settings.runs / arg}/audit.jsonl)")
+
+
+def _port_busy(port: int) -> bool:
+    with socket.socket() as s:
+        # Same option the servers use: a port in TIME_WAIT from the last run is not "busy".
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------- run
@@ -35,31 +68,59 @@ def _latest_run(settings) -> Path:
 async def _run(args) -> None:
     import uvicorn
 
+    from . import imap_source
     from .agent import Agent
     from .app import create_app
     from .smtp_sink import start_sink
 
     s = load_settings()
+    if problem := imap_source.config_problem(s):
+        sys.exit(problem)
     if args.obedient:
         s.obedient = True
+    if s.smtp_host in ("127.0.0.1", "localhost") and _port_busy(s.smtp_port):
+        sys.exit(f"port {s.smtp_port} busy (SMTP sink); set AIRLOCK_SMTP_PORT to a free port, or stop the other airlock")
+    if not args.once and _port_busy(s.dashboard_port):
+        sys.exit(f"port {s.dashboard_port} busy (dashboard); set AIRLOCK_PORT to a free port, or stop the other airlock")
     run_dir = _new_run_dir(s)
     agent = Agent(s, run_dir)
-    sink = start_sink(s.outbox, s.smtp_port, agent.log) if s.smtp_host in ("127.0.0.1", "localhost") else None
-    print(f"Airlock  mode={s.mode}  obedient={s.obedient}  run={run_dir}")
+    try:
+        sink = start_sink(s.outbox, s.smtp_port, agent.log) if s.smtp_host in ("127.0.0.1", "localhost") else None
+    except (OSError, RuntimeError) as e:  # lost a race for the port after the check above
+        sys.exit(f"cannot start the SMTP sink on port {s.smtp_port} ({e}); set AIRLOCK_SMTP_PORT to a free port")
+    print(f"Airlock  mode={s.mode}  obedient={s.obedient}  run={run_dir}", flush=True)
+    imap_on = imap_source.is_configured(s)
+    if imap_on:
+        print(f"real mailbox: {s.imap_user} on {s.imap_host} ({s.imap_folder}), polled over TLS", flush=True)
+    def killed() -> bool:  # plain reads only: this runs in the IMAP thread
+        return agent.gateway.killed or s.kill_file.exists()
+
     try:
         if args.once:
+            if imap_on:
+                await asyncio.to_thread(imap_source.fetch_unseen, s, agent.log, is_killed=killed)
             await agent.watch(once=True)
             u = agent.llm.usage
-            print(f"done: {agent.processed} emails, {u.calls} LLM calls, {u.prompt_tokens + u.completion_tokens} tokens")
-            print(f"trace: airlock trace {run_dir}")
+            print(
+                f"done: {agent.processed} emails, {u.calls} LLM calls, {u.prompt_tokens + u.completion_tokens} tokens",
+                flush=True,
+            )
+            print(f"trace: airlock trace {run_dir}", flush=True)
             return
         app = create_app(agent)
         server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=s.dashboard_port, log_level="warning"))
-        print(f"dashboard: http://127.0.0.1:{s.dashboard_port}   inbox: {s.inbox}")
-        print("kill switch: dashboard button, `airlock kill`, or create sandbox/KILL")
+        print(f"dashboard: http://127.0.0.1:{s.dashboard_port}   inbox: {s.inbox}", flush=True)
+        print("kill switch: dashboard button, `airlock kill`, or create sandbox/KILL", flush=True)
         watcher = asyncio.create_task(agent.watch())
-        await server.serve()
-        watcher.cancel()
+        kill_poller = asyncio.create_task(agent.gateway.watch_kill_file())  # `airlock kill` while a call is in flight
+        poller = asyncio.create_task(imap_source.poll_forever(s, agent.log, is_killed=killed)) if imap_on else None
+        try:
+            await server.serve()
+        finally:
+            if poller:
+                poller.cancel()
+            kill_poller.cancel()
+            watcher.cancel()
     finally:
         if sink:
             sink.stop()
@@ -103,7 +164,10 @@ def cmd_seed(args) -> None:
     s = load_settings()
     now = make_clock(s)()
     if args.fresh and s.sandbox.exists():
-        shutil.rmtree(s.sandbox)
+        box = s.sandbox.resolve()
+        if box == Path.home().resolve() or box.parent == box or box == s.root.resolve() or box in s.root.resolve().parents:
+            sys.exit(f"refusing to wipe {box}: AIRLOCK_SANDBOX must be a folder made for the sandbox")
+        shutil.rmtree(box)
     s.inbox.mkdir(parents=True, exist_ok=True)
     if args.fresh or not s.calendar.exists():
         _seed_calendar(s, now)
@@ -130,6 +194,21 @@ def _post(path: str) -> dict:
         return json.loads(r.read())
 
 
+def _post_or_exit(path: str) -> dict:
+    """Like _post, but a dead dashboard or an HTTP error ends with one clear line."""
+    s = load_settings()
+    try:
+        return _post(path)
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read()).get("detail", "")
+        except (ValueError, AttributeError):
+            detail = ""
+        sys.exit(f"dashboard refused ({e.code}): {detail or e.reason}")
+    except OSError:
+        sys.exit(f"dashboard not running on port {s.dashboard_port}; start it with `airlock run`")
+
+
 def cmd_kill(args) -> None:
     s = load_settings()
     try:
@@ -151,15 +230,16 @@ def cmd_reset(args) -> None:
 
 
 def cmd_decide(args, decision: str) -> None:
-    print(json.dumps(_post(f"/api/approvals/{args.id}/{decision}"), indent=1, default=str))
+    print(json.dumps(_post_or_exit(f"/api/approvals/{args.id}/{decision}"), indent=1, default=str))
 
 
 def cmd_verify(args) -> None:
     s = load_settings()
-    run = Path(args.run) if args.run else _latest_run(s)
+    run = _resolve_run(s, args.run)
     rep = verify_chain(run / "audit.jsonl")
     if rep.ok:
-        print(f"OK: {rep.count} events, hash chain intact ({run / 'audit.jsonl'})")
+        note = "" if rep.anchored else "; no anchor file, so a cut tail cannot be detected"
+        print(f"OK: {rep.count} events, hash chain intact{note} ({run / 'audit.jsonl'})")
     else:
         print(f"BROKEN at seq {rep.broken_at}: {rep.reason}")
         sys.exit(1)
@@ -188,7 +268,16 @@ def _fmt_event(e: dict) -> str | None:
             bits.append("bulk mail")
         if c["invite"]:
             bits.append(f"invite valid={c['invite']['valid']} {c['invite']['problems']}")
+        if c.get("data_problems"):
+            bits.append(f"BROKEN DATA: {len(c['data_problems'])} problem(s)")
         return f"{t}  checks   " + " | ".join(bits)
+    if k == "data_problems":
+        lines = [f"{t}  ⚠ data   {len(e['problems'])} broken record(s), flagged for a human"]
+        for p in e["problems"][:8]:
+            lines.append(f"{t}  ⚠ {p.get('kind', '?')}: {p.get('detail', '')}  «{str(p.get('record', ''))[:90]}»")
+        if len(e["problems"]) > 8:
+            lines.append(f"{t}  ⚠ ... and {len(e['problems']) - 8} more")
+        return "\n".join(lines)
     if k == "facts":
         f = e["facts"]
         return f"{t}  reader   {f.get('category')}: {f.get('summary', '')[:120]}"
@@ -214,7 +303,8 @@ def _fmt_event(e: dict) -> str | None:
     if k == "email_done":
         o = e["outcome"]
         return f"{t}  done     folder={o['folder']} replies={o['replies_sent']} booked={len(o['booked'])}"
-    if k in ("email_failed", "email_aborted", "budget_stop", "replay_drift", "llm_error", "rate_limit_wait"):
+    if k in ("email_failed", "email_aborted", "budget_stop", "replay_drift", "llm_error", "rate_limit_wait",
+             "approval_failed", "park_failed", "log_recovered"):
         rest = {kk: v for kk, v in e.items() if kk not in ("seq", "ts", "kind", "prev", "hash")}
         return f"{t}  {k:8} {json.dumps(rest, default=str)[:200]}"
     return None
@@ -222,7 +312,7 @@ def _fmt_event(e: dict) -> str | None:
 
 def cmd_trace(args) -> None:
     s = load_settings()
-    run = Path(args.run) if args.run else _latest_run(s)
+    run = _resolve_run(s, args.run)
     for e in read_events(run / "audit.jsonl"):
         line = _fmt_event(e)
         if line:

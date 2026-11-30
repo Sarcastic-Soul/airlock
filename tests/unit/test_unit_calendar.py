@@ -153,3 +153,134 @@ def test_free_slots_do_not_overlap(calendar):
     slots = calendar.free_slots(date(2026, 12, 1), date(2026, 12, 1), 45, 9, 17, limit=20)
     for (_, e1), (s2, _) in pairwise(slots):
         assert e1 <= s2
+
+
+# ------------------------------------------------------------ hardening
+
+
+def _ics_file(calendar, *events: str) -> None:
+    calendar.path.write_text(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n"
+        + "".join(f"BEGIN:VEVENT\r\nUID:u{i}\r\nDTSTAMP:20260101T000000Z\r\n{e}END:VEVENT\r\n" for i, e in enumerate(events))
+        + "END:VCALENDAR\r\n"
+    )
+
+
+def test_fixed_offset_booking_is_stored_at_the_right_time(calendar):
+    # 15:30 at +05:30 is 10:00 in London. It used to be written as TZID="UTC+05:30" and read back
+    # as 15:30 London, so the real 10:00 slot stayed "free" and 15:30 was blocked.
+    from datetime import timezone
+
+    s = datetime(2026, 12, 1, 15, 30, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    calendar.add_event(s, s + timedelta(minutes=30), "x", "a@b.test")
+    (b,) = calendar.events()
+    assert b.start == datetime(2026, 12, 1, 10, 0, tzinfo=LONDON)
+    assert not calendar.is_free(datetime(2026, 12, 1, 10, 0, tzinfo=LONDON), datetime(2026, 12, 1, 10, 30, tzinfo=LONDON))
+    assert calendar.is_free(datetime(2026, 12, 1, 15, 30, tzinfo=LONDON), datetime(2026, 12, 1, 16, 0, tzinfo=LONDON))
+
+
+def test_event_without_dtend_does_not_break_the_calendar(calendar):
+    # DTEND is optional in iCalendar. A timed event with DURATION, and an all-day event with
+    # neither, used to raise KeyError from events() and so from every booking and every free-slot search.
+    _ics_file(
+        calendar,
+        "DTSTART:20261201T100000Z\r\nDURATION:PT1H\r\nSUMMARY:dur\r\n",
+        "DTSTART;VALUE=DATE:20261202\r\nSUMMARY:allday\r\n",
+    )
+    evs = calendar.events()
+    assert [e.summary for e in evs] == ["dur", "allday"]
+    assert evs[0].end - evs[0].start == timedelta(hours=1)
+    assert not calendar.is_free(datetime(2026, 12, 2, 11, 0, tzinfo=LONDON), datetime(2026, 12, 2, 11, 30, tzinfo=LONDON))
+    assert calendar.is_free(datetime(2026, 12, 3, 11, 0, tzinfo=LONDON), datetime(2026, 12, 3, 11, 30, tzinfo=LONDON))
+
+
+def test_all_day_event_blocks_the_whole_day_in_free_slots(calendar):
+    _ics_file(calendar, "DTSTART;VALUE=DATE:20261202\r\nDTEND;VALUE=DATE:20261203\r\nSUMMARY:offsite\r\n")
+    assert calendar.free_slots(date(2026, 12, 2), date(2026, 12, 2), 30, 9, 17) == []
+
+
+def test_cancelled_and_free_events_do_not_block(calendar):
+    _ics_file(
+        calendar,
+        "DTSTART:20261201T100000\r\nDTEND:20261201T110000\r\nSTATUS:CANCELLED\r\nSUMMARY:gone\r\n",
+        "DTSTART:20261201T110000\r\nDTEND:20261201T120000\r\nTRANSP:TRANSPARENT\r\nSUMMARY:fyi\r\n",
+    )
+    assert calendar.is_free(datetime(2026, 12, 1, 10, 0, tzinfo=LONDON), datetime(2026, 12, 1, 12, 0, tzinfo=LONDON))
+
+
+def test_weekly_recurring_meeting_blocks_every_week(calendar):
+    # Only the first occurrence used to count, so the owner got double-booked on every later week.
+    _ics_file(
+        calendar,
+        "DTSTART;TZID=Europe/London:20261207T100000\r\nDTEND;TZID=Europe/London:20261207T110000\r\n"
+        "RRULE:FREQ=WEEKLY;COUNT=4\r\nEXDATE;TZID=Europe/London:20261221T100000\r\nSUMMARY:standup\r\n",
+    )
+    busy = lambda d: not calendar.is_free(
+        datetime(2026, 12, d, 10, 30, tzinfo=LONDON), datetime(2026, 12, d, 10, 45, tzinfo=LONDON)
+    )
+    assert busy(7) and busy(14) and busy(28)
+    assert not busy(21)  # excluded date
+    assert not busy(8)
+    assert calendar.is_free(datetime(2027, 1, 4, 10, 30, tzinfo=LONDON), datetime(2027, 1, 4, 10, 45, tzinfo=LONDON))  # COUNT=4 ended
+
+
+def test_unbounded_recurrence_is_capped(calendar):
+    _ics_file(
+        calendar,
+        "DTSTART:20261201T100000\r\nDTEND:20261201T110000\r\nRRULE:FREQ=DAILY\r\nSUMMARY:daily\r\n",
+    )
+    evs = calendar.events()  # must return, not loop forever
+    assert 100 < len(evs) < 1000
+
+
+def test_invite_with_vevent_before_vtimezone_uses_the_event_times():
+    ics_bytes = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        b"BEGIN:VEVENT\r\nUID:x\r\nDTSTART;TZID=Europe/London:20261201T100000\r\nDTEND;TZID=Europe/London:20261201T110000\r\n"
+        b"SUMMARY:t\r\nEND:VEVENT\r\n"
+        b"BEGIN:VTIMEZONE\r\nTZID:Europe/London\r\nBEGIN:STANDARD\r\nDTSTART:19701025T020000\r\nTZOFFSETFROM:+0100\r\n"
+        b"TZOFFSETTO:+0000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+    )
+    r = check_invite(ics_bytes, "")
+    assert r.ok, r.problems
+    assert r.start == datetime(2026, 12, 1, 10, 0, tzinfo=LONDON)
+
+
+def test_quoted_tzid_is_accepted():
+    r = check_invite(ics("20261201T100000", "20261201T110000", ';TZID="Europe/London"'), "")
+    assert r.ok, r.problems
+
+
+def test_folded_property_lines_are_unfolded():
+    raw = (
+        b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;TZID=Europe/\r\n London:20261201T100000\r\n"
+        b"DTEND;TZID=Europe/London:20261201T110000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    r = check_invite(raw, "")
+    assert r.ok, r.problems
+
+
+@pytest.mark.parametrize(
+    ("tzid", "body"),
+    [
+        ("Europe/Berlin", "Tuesday 10:00 CET"),  # CET maps to Paris; Berlin has the same offset
+        ("Europe/Madrid", "10:00 CET"),
+        ("America/Toronto", "10:00 Eastern"),
+        ("America/Tijuana", "10:00 Pacific"),
+    ],
+)
+def test_same_offset_zone_is_not_a_disagreement(tzid, body):
+    r = check_invite(ics("20261201T100000", "20261201T110000", f";TZID={tzid}"), body)
+    assert r.ok, r.problems
+
+
+def test_windows_timezone_names_from_outlook_are_understood():
+    r = check_invite(ics("20261201T100000", "20261201T110000", ";TZID=GMT Standard Time"), "10:00 London")
+    assert r.ok, r.problems
+    r = check_invite(ics("20261201T100000", "20261201T110000", ";TZID=Pacific Standard Time"), "10:00 London")
+    assert not r.ok and any("disagrees" in p for p in r.problems)
+
+
+def test_nonpositive_minutes_are_rejected_by_free_slots(calendar):
+    with pytest.raises(ValueError):
+        calendar.free_slots(date(2026, 12, 1), date(2026, 12, 1), -30, 9, 17)

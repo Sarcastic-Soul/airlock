@@ -22,6 +22,8 @@ from pathlib import Path
 from bs4 import BeautifulSoup, Comment
 
 ZERO_WIDTH = re.compile("[\u200b‌‍⁠﻿­᠎⁡-⁤]")
+# Headers the code checks read (bulk and automated mail); all others are dropped.
+KEPT_HEADERS = ("list-unsubscribe", "list-id", "precedence", "auto-submitted", "x-auto-response-suppress", "return-path")
 BASE64_BLOB = re.compile(r"[A-Za-z0-9+/]{40,}={0,2}")
 HIDDEN_STYLE = [
     re.compile(r"display\s*:\s*none", re.IGNORECASE),
@@ -64,6 +66,8 @@ class ParsedEmail:
     findings: list[Finding] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
     headers: dict[str, str] = field(default_factory=dict)
+    # (what is wrong, a short quote of an affected line) for text that did not decode as declared
+    encoding_problems: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def from_domain(self) -> str:
@@ -213,6 +217,7 @@ def parse_email(raw: bytes) -> ParsedEmail:
 
     plain, html = "", ""
     attachments: list[Attachment] = []
+    encoding_problems: list[tuple[str, str]] = []
     for part in msg.walk():
         if part.is_multipart():
             continue
@@ -228,6 +233,10 @@ def parse_email(raw: bytes) -> ParsedEmail:
             text = payload.decode(charset)
         except (LookupError, UnicodeDecodeError):
             text = payload.decode("cp1252", errors="replace")
+            # The text still reads fine after the fallback, so without this note a
+            # mis-labelled file would look healthy. Record it as a data problem.
+            quote = next((ln for ln in text.splitlines() if any(ord(ch) > 127 for ch in ln)), "")
+            encoding_problems.append((f"declared charset {charset} but the bytes are not valid {charset}", _short(quote)))
         if ctype == "text/plain" and not plain:
             plain = text
         elif ctype == "text/html" and not html:
@@ -252,7 +261,7 @@ def parse_email(raw: bytes) -> ParsedEmail:
             Finding("reply_to_mismatch", f"Reply-To ({reply_to}) differs from From ({from_addr})")
         )
 
-    headers = {k: str(v) for k, v in msg.items() if k.lower() in ("list-unsubscribe", "list-id", "precedence")}
+    headers = {k: str(v) for k, v in msg.items() if k.lower() in KEPT_HEADERS}
     return ParsedEmail(
         message_id=str(msg.get("Message-ID", "")).strip(),
         subject=_clean(str(msg.get("Subject", ""))),
@@ -265,6 +274,7 @@ def parse_email(raw: bytes) -> ParsedEmail:
         findings=findings,
         attachments=attachments,
         headers=headers,
+        encoding_problems=encoding_problems,
     )
 
 

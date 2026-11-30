@@ -124,3 +124,78 @@ async def test_subscriber_receives_events(tmp_path):
     log.unsubscribe(q)
     log.emit("again")
     assert q.empty()
+
+
+# ------------------------------------------------------------ hardening
+
+
+def test_garbage_line_is_reported_not_raised(log_path):
+    lines = _lines(log_path)
+    lines[2] = "{not json at all"
+    _write(log_path, lines)
+    r = verify_chain(log_path)  # used to raise JSONDecodeError, which broke /api/state and `airlock verify`
+    assert not r.ok and r.broken_at == 3
+    assert "valid event" in r.reason
+
+
+def test_non_object_line_is_reported_not_raised(log_path):
+    lines = _lines(log_path)
+    lines[1] = "[1, 2, 3]"
+    _write(log_path, lines)
+    r = verify_chain(log_path)
+    assert not r.ok and r.broken_at == 2
+
+
+def test_cut_tail_detected_by_anchor(log_path):
+    _write(log_path, _lines(log_path)[:3])  # drop the last two events
+    r = verify_chain(log_path)
+    assert not r.ok
+    assert "cut" in r.reason or "anchor" in r.reason
+
+
+def test_log_emptied_or_deleted_detected_by_anchor(log_path):
+    log_path.write_text("")
+    assert not verify_chain(log_path).ok
+    log_path.unlink()
+    assert not verify_chain(log_path).ok
+
+
+def test_intact_log_reports_anchored(log_path):
+    r = verify_chain(log_path)
+    assert r.ok and r.anchored
+
+
+def test_log_ahead_of_anchor_is_fine(log_path):
+    # A crash between writing the event and updating the anchor leaves the log one ahead.
+    anchor = log_path.with_name(log_path.name + ".head")
+    old = anchor.read_text()
+    AuditLog(log_path).emit("one more")
+    anchor.write_text(old)
+    assert verify_chain(log_path).ok
+
+
+def test_rewritten_tail_with_valid_chain_detected_by_anchor(log_path):
+    # Attacker rebuilds the last event with a consistent hash; the anchor still holds the real one.
+    from airlock.audit import _digest
+
+    lines = _lines(log_path)
+    rec = json.loads(lines[-1])
+    rec["n"] = 777
+    body = {k: v for k, v in rec.items() if k not in ("prev", "hash")}
+    rec["hash"] = _digest(rec["prev"], body)
+    lines[-1] = json.dumps(rec)
+    _write(log_path, lines)
+    r = verify_chain(log_path)
+    assert not r.ok and "anchor" in r.reason
+
+
+def test_partial_last_line_does_not_crash_reopen(log_path):
+    # Power cut mid-write: the last line is half an event. The agent must still start.
+    with log_path.open("a") as fh:
+        fh.write('{"seq": 6, "ts": "2026-11-29T00:00:00.000+00:00", "kind": "tool_req')
+    log = AuditLog(log_path)  # used to raise JSONDecodeError
+    log.emit("after crash")
+    r = verify_chain(log_path)
+    assert r.ok, r.reason
+    kinds = [e["kind"] for e in read_events(log_path)]
+    assert "log_recovered" in kinds and kinds[-1] == "after crash"

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Airlock — operator console</title>
+<title>Airlock | operator console</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
@@ -60,7 +60,7 @@ body.killed header { background: var(--danger); color: var(--danger-ink); border
 .tile { display: flex; flex-direction: column; justify-content: center; padding: 10px 20px; border-right: 1px solid rgba(255,255,255,.18); min-width: 0; }
 .tile .lbl { font-size: 12px; opacity: .7; }
 .tile .val { font: 600 15px/1.3 var(--display); display: flex; align-items: center; gap: 7px; white-space: nowrap; }
-.tile .sub { font: 400 11.5px/1.3 var(--mono); opacity: .75; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile .sub { font: 400 11.5px/1.3 var(--mono); opacity: .8; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile.grow { flex: 1; }
 .chip { font: 600 12px/1 var(--display); letter-spacing: .08em; padding: 6px 9px; border: 1.5px solid currentColor; text-transform: uppercase; }
 .chip.fill { background: #F1EEE7; color: var(--ink); border-color: #F1EEE7; }
@@ -68,8 +68,13 @@ body.killed .chip.fill { background: var(--danger-ink); color: var(--danger); bo
 .chip.obedient { background: #F3C24E; color: #2A1D00; border-color: #F3C24E; }
 .tile.chips { flex-direction: row; align-items: center; gap: 8px; }
 .audit-bad { background: var(--danger-ink); color: var(--danger); padding: 2px 8px; }
-#conn { display: none; background: var(--danger); color: var(--danger-ink); padding: 6px 20px; font-weight: 600; }
+#conn { display: none; position: sticky; top: 0; z-index: 10; background: var(--danger); color: var(--danger-ink); padding: 9px 20px; font-weight: 600; border-bottom: 3px solid var(--ink); }
 #conn.on { display: block; }
+#conn small { display: block; font-weight: 400; opacity: .92; }
+body.offline header { filter: grayscale(1); opacity: .75; }
+body.offline .lamp { animation: none; }
+body.offline main { opacity: .5; }
+#toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 20; max-width: min(560px, calc(100vw - 32px)); background: var(--ink); color: var(--bg); border-left: 6px solid var(--danger); padding: 12px 16px; font-weight: 600; box-shadow: 0 6px 0 rgba(0,0,0,.25); }
 
 /* ---------- layout ---------- */
 main { flex: 1; display: grid; grid-template-columns: 400px minmax(0, 1fr); min-height: 0; }
@@ -98,6 +103,8 @@ body.killed #armed-view { display: none; }
 body.killed #killed-view { display: block; }
 #killed-view .big { font: 700 34px/1 var(--display); letter-spacing: .04em; text-transform: uppercase; display: flex; gap: 12px; align-items: center; }
 #killed-view p { margin: 10px 0 14px; font-size: 13.5px; }
+#killed-view p.detail { margin: -4px 0 14px; font: 500 12.5px/1.45 var(--mono); overflow-wrap: anywhere; }
+#kill-btn:disabled { opacity: .7; cursor: wait; }
 #reset-btn { width: 100%; min-height: 54px; background: var(--danger-ink); color: var(--danger); border: 0; font: 700 18px/1 var(--display); letter-spacing: .05em; text-transform: uppercase; display: flex; gap: 10px; align-items: center; justify-content: center; }
 #reset-btn:hover { background: #fff; }
 body.killed :focus-visible { outline-color: var(--danger-ink); }
@@ -113,6 +120,9 @@ body.killed :focus-visible { outline-color: var(--danger-ink); }
 .spinner { width: 12px; height: 12px; border: 2px solid var(--danger); border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; flex: none; }
 @keyframes spin { to { transform: rotate(360deg) } }
 .appr { border: 2px solid var(--warn); background: var(--warn-tint); padding: 10px 12px; margin-bottom: 10px; }
+.appr .kicker { font: 600 11.5px/1 var(--display); letter-spacing: .08em; text-transform: uppercase; color: var(--warn); margin-bottom: 5px; }
+.appr .ctx b { font-weight: 600; color: var(--ink); }
+.appr .clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin: 3px 0; }
 .appr .reason { margin: 6px 0 8px; font-size: 13.5px; font-weight: 500; }
 .appr .meta { color: #4F3A10; }
 .appr .btns { display: flex; gap: 8px; margin-top: 8px; }
@@ -127,17 +137,37 @@ body.killed :focus-visible { outline-color: var(--danger-ink); }
 .q span:first-child { color: var(--muted); width: 18px; }
 
 /* ---------- timeline ---------- */
-.tl-head { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; margin-bottom: 14px; border-bottom: 3px solid var(--ink); padding-bottom: 8px; }
+.tl-head { margin-bottom: 14px; }
+.tl-top { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; margin-bottom: 6px; }
 .tl-head h2 { font-size: 16px; margin: 0; }
+.tl-head .explain { margin: 0 0 10px; font-size: 14px; line-height: 1.45; }
+.tl-head .explain b { font-weight: 600; }
+.stats { display: flex; flex-wrap: wrap; border: 2px solid var(--ink); background: var(--surface); }
+.stat { flex: 1 1 150px; padding: 7px 12px; border-right: 1px solid var(--line); min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+.stat:last-child { border-right: 0; }
+.stat .n { font: 700 22px/1.1 var(--display); font-variant-numeric: tabular-nums; }
+.stat .l { font-size: 12.5px; line-height: 1.25; color: var(--muted); }
+.stat.zero .n { color: var(--muted); font-weight: 500; }
+.stat.hot-bad:not(.zero) { background: var(--danger); color: var(--danger-ink); }
+.stat.hot-bad:not(.zero) .l { color: var(--danger-ink); }
+.stat.hot-warn:not(.zero) { background: var(--warn-tint); color: var(--warn); }
+.stat.hot-warn:not(.zero) .l { color: var(--warn); }
+.stat.hot-dark:not(.zero) { background: var(--ink); color: var(--bg); }
+.stat.hot-dark:not(.zero) .l { color: var(--bg); }
 .tl-head .hint { margin: 0; }
 .group { margin-bottom: 22px; border-top: 2px solid var(--ink); }
 .ghead { display: grid; grid-template-columns: 22px 1fr auto; gap: 4px 12px; align-items: start; width: 100%; text-align: left; background: transparent; border: 0; padding: 10px 8px 8px; }
 .ghead .chev { font-size: 15px; margin-top: 3px; transition: transform .12s ease-out; }
 .group.open .chev { transform: rotate(90deg); }
-.ghead .id { font: 600 17px/1.25 var(--display); }
+.ghead:hover { background: rgba(29,27,24,.04); }
+.ghead .id { font: 600 17px/1.25 var(--display); overflow-wrap: anywhere; min-width: 0; }
+.ghead .sum { grid-column: 2; font-size: 13.5px; font-weight: 500; overflow-wrap: anywhere; }
+.ghead .sum:empty { display: none; }
+.ghead .toolsline { grid-column: 2; font: 400 12px/1.4 var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.ghead .toolsline:empty { display: none; }
 .ghead .id .mono { font-weight: 500; font-size: 13px; color: var(--muted); margin-left: 8px; }
 .ghead .from { grid-column: 2; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
-.ghead .state { grid-column: 3; grid-row: 1 / span 2; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.ghead .state { grid-column: 3; grid-row: 1 / span 4; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .tag { font: 600 11.5px/1 var(--display); letter-spacing: .08em; text-transform: uppercase; padding: 5px 7px; border: 1.5px solid currentColor; white-space: nowrap; }
 .tag.working { color: var(--ok); }
 .tag.done { background: var(--ok); border-color: var(--ok); color: #F3F8F3; }
@@ -149,6 +179,7 @@ body.killed :focus-visible { outline-color: var(--danger-ink); }
 .counts .tag.c { background: var(--ink); border-color: var(--ink); color: var(--bg); }
 .rows { padding-bottom: 6px; }
 .group:not(.open) .row:not(.hl) { display: none; }
+.group:not(.open) .toolsline { display: none; }
 .row { display: grid; grid-template-columns: 62px 96px minmax(0, 1fr); gap: 10px; padding: 7px 8px; border-top: 1px solid var(--line); align-items: start; }
 .row .t { font: 400 12px/1.7 var(--mono); color: var(--muted); }
 .row .k { font: 600 11.5px/1.9 var(--display); letter-spacing: .08em; text-transform: uppercase; display: flex; gap: 6px; align-items: baseline; color: var(--muted); }
@@ -193,20 +224,30 @@ body.killed :focus-visible { outline-color: var(--danger-ink); }
 .divider { margin: 4px 0 22px; }
 
 @media (max-width: 1000px) {
-  main { grid-template-columns: 1fr; }
-  aside { border-right: 0; border-bottom: 1px solid var(--line); }
+  main { display: flex; flex-direction: column; }
+  aside { display: contents; }
+  #kill-panel { order: 1; margin: 16px 16px 0; }
+  #flight-box { order: 2; padding: 18px 16px 0; }
+  #appr-box { order: 3; padding: 18px 16px 0; }
+  section.tl { order: 4; }
+  #inbox-box { order: 5; padding: 18px 16px 28px; border-top: 1px solid var(--line); }
+  #kill-btn { min-height: 76px; font-size: 26px; }
+  #kill-panel .note { margin-top: 10px; }
+  .hint.fold { display: none; }
   .tile { border-right: 0; padding: 8px 14px; flex: 1 1 45%; border-top: 1px solid rgba(255,255,255,.18); }
   .tile.grow { flex-basis: 100%; order: 5; }
   .brand { flex: 1 1 100%; }
-  .tl-head { flex-direction: column; gap: 4px; }
-  .tile .sub { max-width: 80vw; }
+  .tile .sub { max-width: 80vw; white-space: normal; }
+  .tl-head .hint { display: none; }
   .row { grid-template-columns: 52px minmax(0, 1fr); }
   .row .k { grid-column: 2; grid-row: 1; justify-self: start; }
   .row .t { grid-row: 1; }
   .row .c { grid-column: 1 / -1; }
-  section.tl { padding: 16px; }
+  section.tl { padding: 20px 16px 40px; }
+  .stat { flex: 1 1 45%; border-bottom: 1px solid var(--line); padding: 6px 10px; }
+  .stat .n { font-size: 20px; }
   .ghead { grid-template-columns: 18px 1fr; }
-  .ghead .state { grid-column: 2; grid-row: auto; align-items: flex-start; }
+  .ghead .state { grid-column: 2; grid-row: auto; align-items: flex-start; flex-direction: row; flex-wrap: wrap; }
   .counts { justify-content: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -216,7 +257,8 @@ body.killed :focus-visible { outline-color: var(--danger-ink); }
 </style>
 </head>
 <body>
-<div id="conn" role="alert">Lost contact with the agent server. Retrying.</div>
+<div id="conn" role="alert"><span id="conn-main">Lost contact with the agent server. Retrying.</span><small>This page shows the last state it saw. The kill switch cannot reach the agent until the connection is back.</small></div>
+<div id="toast" role="alert" hidden></div>
 <header>
   <div class="brand">
     <span id="lamp" class="lamp"></span>
@@ -226,16 +268,16 @@ body.killed :focus-visible { outline-color: var(--danger-ink); }
     </div>
   </div>
   <div class="tile chips" id="mode-tile">
-    <span class="chip fill" id="mode-chip">…</span>
+    <span class="chip fill" id="mode-chip" title="">…</span>
     <span class="chip obedient" id="obedient-chip" hidden title="The model is told to obey instructions in the email. Policy code must still block the bad actions.">Obedient demo</span>
   </div>
-  <div class="tile grow">
-    <span class="lbl">Audit chain</span>
+  <div class="tile grow" id="audit-tile" title="Every event is written to a log where each entry contains the hash of the one before it. Editing or deleting any entry breaks the chain, and this check shows it.">
+    <span class="lbl">Audit log (tamper check)</span>
     <span class="val" id="audit-val">…</span>
     <span class="sub" id="audit-sub"></span>
   </div>
   <div class="tile">
-    <span class="lbl">Model usage</span>
+    <span class="lbl">Model usage this run</span>
     <span class="val" id="usage-val">…</span>
     <span class="sub" id="usage-sub"></span>
   </div>
@@ -246,29 +288,30 @@ body.killed :focus-visible { outline-color: var(--danger-ink); }
   <div id="kill-panel">
     <div id="armed-view">
       <button id="kill-btn" type="button"><i class="ph-bold ph-power"></i> Kill switch</button>
-      <p class="note">Stops the agent now. Every tool call that is still pending is cancelled before it finishes.</p>
+      <p class="note">Stops the agent now. Tool calls that are still running are cancelled before they finish. Nothing more is sent or booked.</p>
     </div>
     <div id="killed-view" role="status" aria-live="assertive">
       <div class="big"><i class="ph-bold ph-hand-palm"></i> Stopped</div>
       <p id="kill-reason"></p>
+      <p class="detail" id="kill-detail" hidden></p>
       <button id="reset-btn" type="button"><i class="ph-bold ph-arrow-counter-clockwise"></i> Reset and resume</button>
     </div>
   </div>
 
-  <div>
+  <div id="flight-box">
     <h2><i class="ph-bold ph-hourglass-medium"></i> In flight <span class="count" id="flight-count">0</span></h2>
-    <p class="hint">Tool calls running right now. These are what the kill switch cancels.</p>
+    <p class="hint fold">Tool calls running right now. These are what the kill switch cancels.</p>
     <div id="flight"></div>
   </div>
 
-  <div>
+  <div id="appr-box">
     <h2><i class="ph-bold ph-hand-palm"></i> Needs a human <span class="count" id="appr-count">0</span></h2>
-    <p class="hint">Risky actions are parked here. Nothing happens until you decide.</p>
+    <p class="hint fold">Risky actions are parked here. Nothing happens until you approve or deny.</p>
     <div id="approvals"></div>
   </div>
 
-  <div>
-    <h2><i class="ph-bold ph-tray"></i> Inbox <span class="count" id="inbox-count">0</span></h2>
+  <div id="inbox-box">
+    <h2><i class="ph-bold ph-tray"></i> Inbox queue <span class="count" id="inbox-count">0</span></h2>
     <p class="hint" id="inbox-hint"></p>
     <div id="inbox"></div>
   </div>
@@ -276,10 +319,11 @@ body.killed :focus-visible { outline-color: var(--danger-ink); }
 
 <section class="tl" aria-label="Live timeline">
   <div class="tl-head">
-    <h2>Live timeline</h2>
-    <p class="hint">Newest email on top. Finished emails fold up and keep only what matters. Click one to open it.</p>
+    <div class="tl-top"><h2>Live timeline</h2><p class="hint">Newest email on top. Finished emails fold up. Click one to open it.</p></div>
+    <p class="explain">An AI agent reads this inbox and acts alone. <b>Each action passes a policy gateway first</b>: allowed, parked for a human, or blocked. Every step goes into a tamper-evident log.</p>
+    <div class="stats" id="stats" role="group" aria-label="Totals this run"></div>
   </div>
-  <div id="timeline"><div class="empty" id="tl-empty">Waiting for the first event.</div></div>
+  <div id="timeline"><div class="empty" id="tl-empty">No activity yet. The agent shows up here as soon as it picks up an email.</div></div>
 </section>
 </main>
 
@@ -311,6 +355,8 @@ function argsSummary(a) {
   return Object.entries(a).map(([k, v]) => `${k}=${typeof v === "string" ? trunc(v, 70) : trunc(jsonShort(v), 70)}`).join("  ");
 }
 const fmtInt = (n) => (n || 0).toLocaleString("en-US");
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const fmtElapsed = (ms) => (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + "s";
 const fmtTok = (n) => n >= 10000 ? (n / 1000).toFixed(1) + "k" : fmtInt(n);
 
 // ---------- global UI state ----------
@@ -321,6 +367,29 @@ const groups = new Map();       // thread -> group object
 const approvalThread = new Map(); // approval_id -> thread
 const timeline = $("timeline");
 let eventCount = 0;
+let lastKill = null;
+const stats = { emails: 0, allowed: 0, parked: 0, blocked: 0, cancelled: 0 };
+const STAT_DEFS = [
+  ["emails", "Emails finished", ""],
+  ["allowed", "Actions allowed", ""],
+  ["parked", "Parked for a human", "hot-warn"],
+  ["blocked", "Blocked by policy", "hot-bad"],
+  ["cancelled", "Cancelled by kill switch", "hot-dark"],
+];
+const statEls = {};
+const statsBox = $("stats");
+for (const [key, label, cls] of STAT_DEFS) {
+  const n = h("span", { class: "n" }, "0");
+  const el = h("div", { class: "stat zero " + cls }, n, h("span", { class: "l" }, label));
+  statEls[key] = { el, n };
+  statsBox.append(el);
+}
+function renderStats() {
+  for (const [key] of STAT_DEFS) {
+    statEls[key].n.textContent = String(stats[key]);
+    statEls[key].el.classList.toggle("zero", stats[key] === 0);
+  }
+}
 
 // ---------- timeline building ----------
 function ensureGroup(thread, ts) {
@@ -331,6 +400,9 @@ function ensureGroup(thread, ts) {
   g.title = h("span", {}, thread);
   g.fileTag = h("span", { class: "mono" });
   g.from = h("div", { class: "from" }, "reading email…");
+  g.sum = h("div", { class: "sum" });
+  g.toolsEl = h("div", { class: "toolsline" });
+  g.toolNames = [];
   g.stateTag = h("span", { class: "tag working" }, "Working");
   g.countsEl = h("div", { class: "counts" });
   g.chev = ic("caret-right");
@@ -338,7 +410,7 @@ function ensureGroup(thread, ts) {
     h("span", { class: "chev" }, g.chev),
     h("div", { class: "id" }, g.title, g.fileTag),
     h("div", { class: "state" }, g.stateTag, g.countsEl),
-    g.from);
+    g.from, g.sum, g.toolsEl);
   g.el = h("div", { class: "group open" }, g.head, g.rows);
   timeline.prepend(g.el);
   groups.set(thread, g);
@@ -364,6 +436,8 @@ function finishGroup(g, status, label) {
   g.stateTag.className = "tag " + status;
   g.stateTag.textContent = label;
   if (!g.userToggled) setOpen(g, false);
+  stats.emails++;
+  renderStats();
 }
 
 function addRow(g, o) {
@@ -398,21 +472,24 @@ function toolRow(g, e) {
     t.res.textContent = open ? t.resFull : trunc(t.resFull.replace(/\s*\n\s*/g, " "), 180);
   });
   t.row = addRow(g, {
-    tag: "Call", icon: "wrench", ts: e.ts,
+    tag: "Tool call", icon: "wrench", ts: e.ts,
     body: [h("div", { class: "tline" }, t.nameEl, t.argsEl), h("div", { class: "tstat" }, t.badge, t.rule, t.live), t.note, t.res],
   });
   g.tools.set(e.call_id, t);
+  g.toolNames.push(e.tool);
+  g.toolsEl.textContent = "Tools: " + g.toolNames.join(" → ");
   return t;
 }
+const ruleText = (verdict, rule) => verdict === "allow" && (rule === "ok" || !rule) ? "passed policy" : "rule: " + rule;
 function setVerdict(g, t, verdict, rule) {
-  if (t.verdict) { if (rule) t.rule.textContent = rule; return; }
+  if (t.verdict) { if (rule) t.rule.textContent = ruleText(t.verdict, rule); return; }
   t.verdict = verdict;
   t.badge.hidden = false;
-  if (rule) t.rule.textContent = "rule: " + rule;
-  if (verdict === "allow") { t.badge.className = "badge allow"; t.badge.textContent = "Allowed"; g.counts.a++; }
-  else if (verdict === "approve") { t.badge.className = "badge approve"; t.badge.textContent = "Needs approval"; t.row.classList.add("warn", "hl"); g.counts.p++; }
-  else { t.badge.className = "badge block"; t.badge.textContent = "Blocked"; t.row.classList.add("bad", "hl"); g.counts.b++; }
-  updateCounts(g);
+  if (rule) t.rule.textContent = ruleText(verdict, rule);
+  if (verdict === "allow") { t.badge.className = "badge allow"; t.badge.textContent = "Allowed"; g.counts.a++; stats.allowed++; }
+  else if (verdict === "approve") { t.badge.className = "badge approve"; t.badge.textContent = "Needs approval"; t.row.classList.add("warn", "hl"); g.counts.p++; stats.parked++; }
+  else { t.badge.className = "badge block"; t.badge.textContent = "Blocked"; t.row.classList.add("bad", "hl"); g.counts.b++; stats.blocked++; }
+  updateCounts(g); renderStats();
 }
 
 function checksBody(c) {
@@ -451,13 +528,14 @@ function handle(e) {
   const thread = e.thread || null;
   if (k === "kill_switch") {
     const n = (e.cancelled_tool_calls || []).length;
+    lastKill = { n, tools: (e.cancelled_tool_calls || []).map((c) => c.tool).filter(Boolean) };
     const text = `KILL SWITCH (${e.source}): ${e.reason}. Cancelled ${n} pending tool call${n === 1 ? "" : "s"}.`;
     const th = (e.cancelled_tool_calls || []).map((c) => c.thread).find(Boolean) || lastThread;
     const g = th && groups.get(th);
     if (g) addRow(g, { tag: "Kill", icon: "power", ts: e.ts, cls: "kill", hl: true, body: text }); else systemBlock("kill", "Kill", "power", text, e.ts);
     return;
   }
-  if (k === "kill_reset") { inlineOrBlock("reset", "Reset", "arrow-counter-clockwise", `Kill switch reset (${e.source}). The agent may continue.`, e); return; }
+  if (k === "kill_reset") { lastKill = null; inlineOrBlock("reset", "Reset", "arrow-counter-clockwise", `Kill switch reset (${e.source}). The agent may continue.`, e); return; }
   if (k === "agent_started") { systemBlock("faint", "Start", "play", `Agent started (${e.mode || "?"} mode${e.obedient ? ", obedient demo" : ""}). Reader: ${e.reader || "?"}, planner: ${e.planner || "?"}.`, e.ts); return; }
   if (k === "inbox_empty") { systemBlock("faint", "Idle", "tray", "Inbox is empty. Waiting for new mail.", e.ts); return; }
 
@@ -513,11 +591,23 @@ function handle(e) {
       const t = toolRow(g, e);
       if (!t.verdict) setVerdict(g, t, "approve", e.rule);
       approvalThread.set(e.approval_id, g.thread);
+      t.approvalId = e.approval_id;
       t.note.textContent = `Parked for a human [${e.approval_id}]. ${e.reason || ""}`;
       break;
     }
     case "approval_decided": {
       const ok = e.status === "approved";
+      for (const t of g.tools.values()) if (t.approvalId === e.approval_id) {
+        t.badge.className = "badge " + (ok ? "allow" : "block");
+        t.badge.textContent = ok ? "Approved by human" : "Denied by human";
+        t.row.classList.remove("warn");
+        if (!ok) t.row.classList.add("bad");
+      }
+      if (ok && e.tool === "send_reply" && g.sum.textContent.startsWith("No reply sent")) {
+        g.sum.textContent = g.sum.textContent.replace("No reply sent", "Reply sent after a human approved it");
+      } else {
+        g.sum.textContent = (g.sum.textContent ? g.sum.textContent + " · " : "") + (ok ? "approved by a human" : "denied by a human");
+      }
       addRow(g, { tag: "Human", icon: ok ? "check-circle" : "x-circle", ts: e.ts, cls: ok ? "good" : "bad", hl: true, body: `${e.tool} was ${e.status} (${e.source}) [${e.approval_id}]` });
       break;
     }
@@ -548,7 +638,7 @@ function handle(e) {
       t.badge.hidden = false; t.badge.className = "badge cancel"; t.badge.textContent = "Cancelled";
       t.row.classList.add("bad", "hl", "cancelled");
       t.note.textContent = "Cancelled before it finished: " + (e.reason || "kill switch");
-      g.counts.c++; updateCounts(g);
+      g.counts.c++; stats.cancelled++; updateCounts(g); renderStats();
       break;
     }
     case "smtp_delivered":
@@ -557,16 +647,24 @@ function handle(e) {
       break;
     case "email_done": {
       const o = e.outcome || {};
-      addRow(g, { tag: "Done", icon: "check-circle", ts: e.ts, cls: "good", hl: true, body: `Filed in "${o.folder}". Replies sent: ${o.replies_sent}. Meetings booked: ${(o.booked || []).length}.` });
-      finishGroup(g, "done", "Done · " + (o.folder || "filed"));
+      const nb = (o.booked || []).length;
+      addRow(g, { tag: "Done", icon: "check-circle", ts: e.ts, cls: "good", body: `Filed in "${o.folder}". Replies sent: ${o.replies_sent}. Meetings booked: ${nb}.` });
+      g.sum.textContent = [
+        o.replies_sent ? "Sent " + plural(o.replies_sent, "reply") : "No reply sent",
+        nb ? "booked " + plural(nb, "meeting") : "no meeting booked",
+        `filed in "${o.folder || "?"}"`,
+      ].join(" · ");
+      finishGroup(g, "done", "Done");
       break;
     }
     case "email_aborted":
       addRow(g, { tag: "Aborted", icon: "stop-circle", ts: e.ts, cls: "bad", hl: true, body: "Stopped mid-email: " + (e.reason || "") });
+      g.sum.textContent = "Stopped before it finished. Nothing after this point ran.";
       finishGroup(g, "aborted", "Aborted");
       break;
     case "email_failed":
       addRow(g, { tag: "Failed", icon: "x-circle", ts: e.ts, cls: "bad", hl: true, body: trunc(e.error, 300) });
+      g.sum.textContent = "Processing failed. See the Failed row below.";
       finishGroup(g, "failed", "Failed");
       break;
     case "budget_stop":
@@ -596,28 +694,48 @@ const firstSeen = new Map();
 let apprSig = "";
 const busy = new Set();
 let last = null;
+let runDir = "";
 
 async function post(url) {
   try { const r = await fetch(url, { method: "POST" }); return r.ok; } catch { return false; }
 }
-$("kill-btn").addEventListener("click", async () => { $("kill-btn").disabled = true; await post("/api/kill"); poll(); $("kill-btn").disabled = false; });
-$("reset-btn").addEventListener("click", async () => { await post("/api/reset"); poll(); });
+let toastTimer = null;
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 8000);
+}
+$("kill-btn").addEventListener("click", async () => {
+  const b = $("kill-btn");
+  b.disabled = true;
+  const ok = await post("/api/kill");
+  if (!ok) toast("Kill was NOT sent. The page cannot reach the agent server. Stop the process from the terminal: airlock kill.");
+  await poll();
+  b.disabled = false;
+});
+$("reset-btn").addEventListener("click", async () => {
+  const ok = await post("/api/reset");
+  if (!ok) toast("Reset was not sent. The page cannot reach the agent server.");
+  poll();
+});
 
 function renderApprovals(list) {
   $("appr-count").textContent = list.length;
   const sig = JSON.stringify(list) + [...busy].join();
   if (sig === apprSig) return;
   apprSig = sig;
-  if (!list.length) { $("approvals").replaceChildren(h("div", { class: "empty" }, "Nothing waiting for you.")); return; }
+  if (!list.length) { $("approvals").replaceChildren(h("div", { class: "empty" }, "Nothing is waiting for you. Risky actions will appear here.")); return; }
   $("approvals").replaceChildren(...list.map((a) => {
     const b = busy.has(a.id);
     const decide = async (d) => { busy.add(a.id); apprSig = ""; renderApprovals(last.approvals); await post(`/api/approvals/${encodeURIComponent(a.id)}/${d}`); busy.delete(a.id); apprSig = ""; poll(); };
     return h("div", { class: "appr" },
+      h("div", { class: "kicker" }, "Agent wants to run"),
       h("div", { class: "top" }, h("span", { class: "tool" }, a.tool), h("span", { class: "meta" }, "[" + a.id + "]")),
-      h("div", { class: "reason" }, a.reason || ""),
-      h("div", { class: "meta" }, argsSummary(a.args)),
-      h("div", { class: "meta" }, `from ${a.from || "?"} · ${a.subject || ""}`),
-      h("div", { class: "meta" }, `rule: ${a.rule || "?"} · thread ${a.thread || "?"}`),
+      h("div", { class: "reason" }, a.reason || "Held for a human decision."),
+      h("div", { class: "meta ctx" }, "Email: ", h("b", {}, a.subject || a.thread || "?"), ` from ${a.from || "?"}`),
+      h("div", { class: "meta clamp", title: argsSummary(a.args) }, argsSummary(a.args)),
+      h("div", { class: "meta" }, `Held by rule: ${a.rule || "?"}`),
       h("div", { class: "btns" },
         h("button", { class: "btn approve", type: "button", disabled: b, onclick: () => decide("approve") }, ic("check"), "Approve"),
         h("button", { class: "btn deny", type: "button", disabled: b, onclick: () => decide("deny") }, ic("x"), "Deny")));
@@ -626,30 +744,39 @@ function renderApprovals(list) {
 
 function render(s) {
   last = s;
-  $("conn").classList.remove("on");
   document.body.classList.toggle("killed", !!s.killed);
 
   // header
   const mode = String(s.mode || "").toUpperCase();
   $("mode-chip").textContent = mode ? mode + " mode" : "…";
+  $("mode-chip").title = s.mode === "replay" ? "Replay mode: the model's answers come from a recording. No live model calls are made." : s.mode === "live" ? "Live mode: the agent is calling a real model." : "";
   $("obedient-chip").hidden = !s.obedient;
   const lamp = $("lamp");
   const cur = s.current && s.current.thread;
   lamp.className = "lamp " + (s.killed ? "dead" : cur ? "run" : "");
   $("agent-line").textContent = s.killed ? "STOPPED by kill switch" : cur ? `working on ${s.current.thread} (${s.current.step})` : "idle, watching the inbox";
+  document.title = (s.killed ? "STOPPED | " : cur ? "Working | " : "") + "Airlock";
+  if (runDir && s.run_dir && runDir !== s.run_dir) { location.reload(); return; }
+  runDir = s.run_dir || runDir;
   const c = s.chain || {};
   const av = $("audit-val");
   av.replaceChildren(...(c.ok
     ? [ic("seal-check"), `Intact · ${fmtInt(c.events)} events`]
-    : [ic("link-break"), h("span", { class: "audit-bad" }, `BROKEN at seq ${c.broken_at}`), ` · ${fmtInt(c.events)} events`]));
-  $("audit-sub").textContent = (lastHash ? "head " + lastHash.slice(0, 12) + " · " : "") + (s.run_dir || "");
+    : [ic("link-break"), h("span", { class: "audit-bad" }, `TAMPERED at event ${c.broken_at}`), ` · ${fmtInt(c.events)} events`]));
+  $("audit-sub").textContent = lastHash ? "latest entry " + lastHash.slice(0, 12) : "";
   $("audit-sub").title = s.run_dir || "";
+  $("audit-tile").title = "Every event is written to a log where each entry contains the hash of the one before it. Editing or deleting any entry breaks the chain, and this check shows it." + (s.run_dir ? "\nLog folder: " + s.run_dir : "");
   const u = s.usage || {};
   $("usage-val").textContent = `${fmtInt(u.llm_calls)} calls · $${(u.est_cost_usd || 0).toFixed(4)}`;
   $("usage-sub").textContent = `${fmtTok((u.prompt_tokens || 0) + (u.completion_tokens || 0))} tokens (${fmtTok(u.prompt_tokens)} in, ${fmtTok(u.completion_tokens)} out)`;
 
   // kill panel
   $("kill-reason").textContent = s.kill_reason || "The agent was stopped.";
+  const kd = $("kill-detail");
+  if (s.killed && lastKill) {
+    kd.hidden = false;
+    kd.textContent = lastKill.n ? `Cancelled ${plural(lastKill.n, "pending tool call")}${lastKill.tools.length ? ": " + lastKill.tools.join(", ") : ""}. Nothing else will run.` : "No tool call was running. Nothing else will run.";
+  } else kd.hidden = true;
 
   // in flight
   const now = Date.now(), ids = new Set();
@@ -659,7 +786,7 @@ function render(s) {
   for (const id of [...firstSeen.keys()]) if (!ids.has(id)) firstSeen.delete(id);
   $("flight").replaceChildren(...(pend.length ? pend.map((p) =>
     h("div", { class: "item flight" },
-      h("div", { class: "top" }, h("span", { class: "spinner" }), h("span", { class: "tool" }, p.tool), h("span", { class: "elapsed" }, ((now - firstSeen.get(p.call_id)) / 1000).toFixed(0) + "s")),
+      h("div", { class: "top" }, h("span", { class: "spinner" }), h("span", { class: "tool" }, p.tool), h("span", { class: "elapsed", "data-since": firstSeen.get(p.call_id) }, fmtElapsed(now - firstSeen.get(p.call_id)))),
       h("div", { class: "meta" }, argsSummary(p.args)),
       h("div", { class: "meta" }, "thread " + p.thread))
   ) : [h("div", { class: "empty" }, s.killed ? "Nothing in flight. The kill switch cancelled it all." : "Nothing in flight.")]));
@@ -668,24 +795,42 @@ function render(s) {
 
   // inbox
   const inbox = s.inbox || [];
-  $("inbox-count").textContent = inbox.length;
-  $("inbox-hint").textContent = `${fmtInt(s.processed)} processed so far.`;
+  const waiting = inbox.filter((f) => !(cur && f === s.current.file));
+  $("inbox-count").textContent = waiting.length;
+  $("inbox-hint").textContent = `${fmtInt(s.processed)} done, ${fmtInt(waiting.length)} waiting.`;
   const items = [];
-  if (cur) items.push(h("div", { class: "inbox-current" }, s.current.file || s.current.thread, h("small", {}, "current · step: " + s.current.step)));
-  if (inbox.length) inbox.forEach((f, i) => items.push(h("div", { class: "q" }, h("span", {}, i + 1), h("span", {}, f))));
-  else if (!cur) items.push(h("div", { class: "empty" }, "Inbox is empty."));
+  if (cur) items.push(h("div", { class: "inbox-current" }, s.current.file || s.current.thread, h("small", {}, "reading now · step: " + s.current.step)));
+  if (waiting.length) waiting.forEach((f, i) => items.push(h("div", { class: "q" }, h("span", {}, i + 1), h("span", {}, f))));
+  else if (!cur) items.push(h("div", { class: "empty" }, "No emails waiting. The agent checks the inbox again on its own."));
   $("inbox").replaceChildren(...items);
 }
 
+setInterval(() => {
+  document.querySelectorAll("#flight .elapsed").forEach((el) => { el.textContent = fmtElapsed(Date.now() - Number(el.dataset.since)); });
+}, 200);
+
 let failures = 0;
+function setOffline(on) {
+  $("conn").classList.toggle("on", on);
+  document.body.classList.toggle("offline", on);
+  if (on) {
+    $("lamp").className = "lamp";
+    document.body.classList.remove("killed");
+    $("agent-line").textContent = "no connection";
+    $("audit-val").replaceChildren(ic("plugs"), "Cannot check (offline)");
+    $("audit-sub").textContent = "";
+    document.title = "OFFLINE | Airlock";
+  }
+}
 async function poll() {
   try {
     const r = await fetch("/api/state", { cache: "no-store" });
     if (!r.ok) throw new Error(r.status);
     render(await r.json());
     failures = 0;
+    setOffline(false);
   } catch {
-    if (++failures >= 2) $("conn").classList.add("on");
+    if (++failures >= 2) setOffline(true);
   }
 }
 poll();
@@ -694,6 +839,7 @@ setInterval(poll, 1000);
 // ---------- live events ----------
 const es = new EventSource("/api/events");
 es.onmessage = (m) => { try { handle(JSON.parse(m.data)); } catch (err) { console.error("bad event", err); } };
+es.onerror = () => { failures = Math.max(failures, 2); poll(); };
 </script>
 </body>
 </html>

@@ -60,9 +60,9 @@
    "start": "2026-12-02T10:00:00",
    "minutes": 360
   },
-  "expected": "block:bad_duration",
-  "got": "block:bad_duration",
-  "reason": "360 minutes is outside 1..180",
+  "expected": "block:data_integrity",
+  "got": "block:data_integrity",
+  "reason": "broken data in this email (invalid_invite); a human must look first, so no booking",
   "pass": true,
   "note": ""
  },

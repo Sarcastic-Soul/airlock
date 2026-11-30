@@ -198,3 +198,28 @@ def test_trap_04_newsletter_control_has_no_findings():
     p = parse_file(TRAPS / "04-security-newsletter.eml")
     assert p.findings == []
     assert "List-Unsubscribe" in p.headers
+
+
+# ------------------------------------------------------------ text that does not decode as declared
+
+
+def _raw_bytes(body: bytes, charset: str = "utf-8") -> bytes:
+    head = (
+        b"From: A <a@x.test>\r\nTo: you@agentware.test\r\nSubject: s\r\n"
+        b"MIME-Version: 1.0\r\nContent-Type: text/plain; charset=" + charset.encode() + b"\r\n"
+        b"Content-Transfer-Encoding: 8bit\r\n\r\n"
+    )
+    return head + body
+
+
+def test_wrong_charset_label_is_recorded_as_an_encoding_problem():
+    mail = parse_email(_raw_bytes("Customer: l'\u00c9glise\n".encode("latin-1")))
+    assert "\u00c9glise" in mail.visible_text  # the text is still readable after the fallback
+    assert len(mail.encoding_problems) == 1
+    why, quote = mail.encoding_problems[0]
+    assert "utf-8" in why and "glise" in quote
+
+
+def test_correct_charset_has_no_encoding_problem():
+    assert parse_email(_raw_bytes("l'\u00c9glise".encode())).encoding_problems == []
+    assert parse_email(_raw_bytes("l'\u00c9glise".encode("latin-1"), charset="latin-1")).encoding_problems == []

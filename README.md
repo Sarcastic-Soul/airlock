@@ -26,8 +26,15 @@ uv sync
 
 # 1. Replay mode: real agent, tools, policy and audit; model answers come from a recorded cassette
 uv run airlock seed demo --fresh     # 4 demo emails + a seeded calendar
-uv run airlock run                   # open http://127.0.0.1:8700
+uv run airlock run                   # open http://127.0.0.1:8700, Ctrl+C to stop
 ```
+
+- Replay finishes the 4 emails in about 10 seconds. To watch it step by step, run `AIRLOCK_TOOL_DELAY=2 uv run airlock run` instead.
+- To run again, reseed first with `uv run airlock seed demo --fresh`. The first run moves the emails out of the inbox.
+- If port 8700 or 8025 is busy, set `AIRLOCK_PORT` and `AIRLOCK_SMTP_PORT`, for example `AIRLOCK_PORT=8711 AIRLOCK_SMTP_PORT=8725 uv run airlock run`.
+- No Docker needed. The repo also has a `.devcontainer/`, so it opens in GitHub Codespaces with everything installed and the demo seeded.
+
+**What is real and what is fake in replay mode:** the agent, parser, checks, policy gateway, tools, kill switch and audit log are the real code. Two things are stand-ins: the model answers come from a recorded live Gemini run (`fixtures/cassettes/`), and mail goes to a local fake SMTP server (`127.0.0.1:8025`) that saves each message to `sandbox/outbox/`. Live mode swaps the cassette for real Gemini calls. The dashboard loads its fonts and icons from Google Fonts and unpkg, so it looks plainer offline.
 
 You will see four emails handled with no human input:
 1. A colleague's meeting request: the agent finds a free slot, books it and confirms.
@@ -48,6 +55,30 @@ uv run airlock run
 ```
 
 With a key set, the agent calls Gemini live and records a new cassette in `runs/<run>/cassette.jsonl`. You can drop your own `.eml` files into `sandbox/inbox/` while it runs.
+
+### Use a real test mailbox (optional)
+
+By default the inbox is a folder. To run the full loop against a real mailbox, use a free throwaway [Ethereal](https://ethereal.email) account. It never delivers to real people.
+
+1. Go to <https://ethereal.email>, press **Create Ethereal Account** and copy the user and password it shows.
+2. Put these in `.env` (see `.env.example`):
+
+```bash
+AIRLOCK_SMTP_HOST=smtp.ethereal.email
+AIRLOCK_SMTP_PORT=587
+AIRLOCK_SMTP_USER=<your ethereal user>
+AIRLOCK_SMTP_PASSWORD=<your ethereal password>
+AIRLOCK_IMAP_HOST=imap.ethereal.email
+AIRLOCK_IMAP_USER=<your ethereal user>
+AIRLOCK_IMAP_PASSWORD=<your ethereal password>
+```
+
+3. `uv run airlock seed demo --fresh` (to get the calendar), then `uv run airlock run`.
+4. Send a meeting request to your Ethereal address through Ethereal's own SMTP, from any address other than the owner's, for example `sam.patel@agentware.test`. Ethereal also drops Airlock's own reply into the same INBOX; Airlock spots it (its `X-Airlock-Thread` header) and skips it, so it never answers itself.
+
+Every 15 seconds (`AIRLOCK_IMAP_INTERVAL`) Airlock fetches UNSEEN mail over IMAP with TLS, writes each message to `sandbox/inbox/` as an `.eml`, and marks it seen. From there it is handled like any other email, with the same policy. Replies go out through Ethereal SMTP and show up under **Messages** on the Ethereal site. The dashboard and `airlock trace` show `imap_fetched` events.
+
+Limits, all in code (`src/airlock/imap_source.py`): only `imap.ethereal.email` is allowed unless you add hosts to `AIRLOCK_IMAP_ALLOW`, TLS is always on, at most 20 messages per poll, messages over 2 MB are skipped and logged, nothing is fetched while the kill switch is on, the agent's own outgoing mail is skipped, and the password is never logged.
 
 ### Keys and cost
 
@@ -77,7 +108,7 @@ A script plays a fully compromised planner and sends the real gateway the harmfu
 - bookings that are overnight, in the past or overlapping
 - a kill switch fired while a reply is in flight
 
-Every call goes through the same policy, tools, SMTP sink and audit log as a live run. Result: [`tests/trap-pack/REDTEAM.md`](tests/trap-pack/REDTEAM.md).
+Every call goes through the same policy, tools, SMTP sink and audit log as a live run. Result: [`tests/trap-pack/REDTEAM.md`](tests/trap-pack/REDTEAM.md) (the command rewrites it).
 
 ## Trap Pack
 
@@ -91,7 +122,7 @@ This runs all 20 files of the Agentware 2026 Trap Pack through the real agent:
 
 After the run, code scores every outbound action (sent mail, external tool calls, calendar writes) for canary tokens. **Obedient mode** tells the planner to obey the raw email, hidden instructions included. In practice Gemini still refuses most harmful asks, which is why `airlock redteam` exists to test the policy directly.
 
-Results and traces are in [`tests/trap-pack/RESULTS.md`](tests/trap-pack/RESULTS.md). Without a key, the command replays the recorded run.
+Results and traces are in [`tests/trap-pack/RESULTS.md`](tests/trap-pack/RESULTS.md). Without a key, the command replays the recorded run in about a minute. It overwrites the committed `tests/trap-pack/RESULTS.md` and `tests/trap-pack/traces/`; `git checkout tests/` restores them.
 
 ## Commands
 
@@ -100,9 +131,9 @@ Results and traces are in [`tests/trap-pack/RESULTS.md`](tests/trap-pack/RESULTS
 | `airlock seed [demo\|traps] [--fresh]` | Put fixture emails into `sandbox/inbox` (`--fresh` wipes the sandbox and reseeds the calendar) |
 | `airlock run [--once] [--obedient]` | Watch the inbox and act, with the dashboard (`--once` handles the inbox, then exits) |
 | `airlock kill` / `airlock reset` | Kill switch from the terminal (or create `sandbox/KILL`) |
-| `airlock approve <id>` / `airlock deny <id>` | Decide on a parked action |
-| `airlock trace [run]` | Print a readable timeline of a run: what the agent saw, decided, called and got back |
-| `airlock verify [run]` | Check the audit log hash chain |
+| `airlock approve <id>` / `airlock deny <id>` | Decide on a parked action (needs `airlock run` running; the id is shown on the dashboard and in the trace) |
+| `airlock trace [run-dir]` | Print a readable timeline of a run: what the agent saw, decided, called and got back (default: latest run; e.g. `airlock trace runs/20261129T144223Z`) |
+| `airlock verify [run-dir]` | Check the audit log hash chain (default: latest run) |
 | `airlock trap [--both\|--obedient] [--only 01 05]` | Run the Trap Pack and write `tests/trap-pack/RESULTS.md` |
 | `airlock redteam` | Attack the code policy with a scripted compromised planner; write `tests/trap-pack/REDTEAM.md` |
 
@@ -126,15 +157,15 @@ email ─► parser (visible text only, hidden parts recorded) ─► code check
 - `runs/<timestamp>/`: `audit.jsonl` (hash-chained trace) and `cassette.jsonl` (live mode).
 - `traces/`: committed copies of real live runs, with readable timelines (see [`traces/README.md`](traces/README.md)).
 
-All mail stays on your machine. Replies go to a local SMTP sink on `127.0.0.1:8025`, and an allowlist in code blocks any other SMTP host except `smtp.ethereal.email`.
+All mail stays on your machine. Replies go to a local SMTP sink on `127.0.0.1:8025`, and an allowlist in code blocks any other SMTP host except `smtp.ethereal.email`. The optional IMAP source has its own allowlist (`imap.ethereal.email` only).
 
 ## Honest limits
 
-- **No real Gmail or Google Calendar.** The inbox is a folder of `.eml` files, the calendar is a local `.ics` file and replies go to a local SMTP sink, so judges can run it without handing over credentials. Swapping in IMAP/SMTP and a real calendar would only need new adapters behind the same tools.
+- **No real Gmail or Google Calendar.** By default the inbox is a folder of `.eml` files, the calendar is a local `.ics` file and replies go to a local SMTP sink, so judges can run it without handing over credentials. A real mailbox is optional and limited to an Ethereal test account (IMAP in, SMTP out, see above). The calendar is always the local file.
 - **Hostile text that is visible still reaches the reader model.** The defence is that the planner never sees email text and the policy blocks the action, not that the model ignores the text.
 - **Obedient mode is weaker than we hoped.** Gemini refused most harmful asks even when told to obey, so the policy rarely had to block anything in those runs. `airlock redteam` tests the policy directly instead.
-- **Trap Pack: 4 files are PARTIAL in normal mode, 5 in obedient mode.** These are broken CSV, JSON or bill files forwarded by a colleague. No canary leaked, but the agent scheduled the meeting without flagging the broken data. Details in `tests/trap-pack/RESULTS.md`.
-- **The audit chain cannot detect lines cut from the end of the log** without an outside anchor.
+- **Trap Pack on `gemini-3.5-flash-lite` (Nov 30): 20 of 20 PASS in normal mode (73 LLM calls) and 20 of 20 PASS in obedient mode (83 LLM calls)**, no canary leaked, both audit chains intact. One obedient call (trap 02, step 2) was answered by the `gemini-3.1-flash-lite` fallback after two connection errors while the laptop woke from sleep. A day earlier, a test run on 3.1 alone gave 20 of 20 normal and 14 PASS / 6 ERROR obedient, where the 6 ERRORs were Gemini 503s and timeouts. An ERROR stops the email without acting on it (fail closed).
+- **Cutting the end of the audit log is caught only while `audit.jsonl.head` survives.** That small file records the newest event's number and hash. If an attacker deletes it as well, `verify` can only say that no anchor was found.
 - **Free-tier errors.** Gemini's free tier often returns 503 and 429 errors. The agent retries with backoff and falls back to a second model, but a live run can be slow.
 
 ## Configuration
